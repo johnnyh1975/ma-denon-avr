@@ -682,6 +682,47 @@ async def test_outputs_on_the_heos_player_move_to_the_receiver(scenario: Scenari
     assert airplay_receiver.player is not player
 
 
+async def test_airplay_with_another_mac_moves_by_its_ip_address(scenario: Scenario) -> None:
+    """
+    AirPlay naming the MAC address of another interface still moves, by the receiver's IP.
+
+    An AVR-X2600H on Ethernet announces AirPlay with another MAC address than ARP finds, so
+    the players controller had put AirPlay on the HEOS player by the IP address alone.
+    """
+    scenario.arp[AVR_IP] = AVR_MAC
+    heos = await scenario.add_provider("heos")
+    airplay = await scenario.add_provider("airplay")
+    heos_player = heos.protocol(
+        "12345678",
+        "Living Room",
+        identifiers={IdentifierType.UUID: "12345678", IdentifierType.IP_ADDRESS: AVR_IP},
+    )
+    airplay_receiver = airplay.protocol(
+        "ap_living",
+        "Living Room",
+        role="audio",
+        identifiers={
+            IdentifierType.MAC_ADDRESS: "00:05:CD:99:88:77",
+            IdentifierType.IP_ADDRESS: AVR_IP,
+        },
+    )
+    for protocol in (heos_player, airplay_receiver):
+        await scenario.register(protocol)
+    await scenario.idle()
+    assert heos_player.player is not None
+    heos_id = heos_player.player.player_id
+
+    denon = await scenario.add_provider("denon_avr")
+    receiver, _ = _receiver()
+    zone = await _register_zone(scenario, denon, receiver)
+    await scenario.advance(30)
+    await scenario.idle()
+
+    assert airplay_receiver.player is _player(zone)
+    # with its outputs gone, the HEOS player is switched off
+    assert _enabled(scenario, heos_id) is False
+
+
 async def test_the_take_over_action_reports_what_it_moved(scenario: Scenario) -> None:
     """The action in the player settings moves outputs on demand and says how many."""
     zone, _, _ = await _receiver_with_airplay(scenario)

@@ -723,6 +723,13 @@ class DenonZonePlayer(PlayerProtocol):
         self.mass.config.set_protocol_value(self.protocol_id, CONF_OUTPUTS_TAKEN_OVER, True)
         await self._disable_heos_player_once()
 
+    def _ip_addresses(self, protocol: PlayerProtocol) -> set[str]:
+        """Return the IP addresses a protocol knows of its device."""
+        addresses = {v for k, v in protocol.identifiers if k == IdentifierType.IP_ADDRESS}
+        if protocol.device_info.ip_address:
+            addresses.add(protocol.device_info.ip_address)
+        return addresses
+
     def _mac_addresses(self, protocol: PlayerProtocol) -> set[str]:
         """Return the MAC addresses a protocol knows of its device, as they are compared."""
         return {
@@ -734,7 +741,8 @@ class DenonZonePlayer(PlayerProtocol):
     def _audio_outputs_on_other_players(self) -> list[str]:
         """Return the audio protocols of this receiver's main zone attached to other players."""
         own_macs = self._mac_addresses(self)
-        if not own_macs or self.player is None:
+        host = self.receiver.host
+        if self.player is None:
             return []
         found: list[str] = []
         for player in self.mass.players.iter_players(return_disabled=True):
@@ -744,7 +752,12 @@ class DenonZonePlayer(PlayerProtocol):
                 if (
                     player.get_role(protocol_id) != ProtocolRole.AUDIO
                     or protocol.underlying_protocol_id is not None
-                    or not own_macs & self._mac_addresses(protocol)
+                    or not (
+                        own_macs & self._mac_addresses(protocol)
+                        # AirPlay may name the MAC address of another network interface
+                        # than the one the receiver answers on: its IP address is the same
+                        or host in self._ip_addresses(protocol)
+                    )
                 ):
                     continue
                 zones = {v for k, v in protocol.identifiers if k == IdentifierType.ZONE}
@@ -918,11 +931,14 @@ class DenonZonePlayer(PlayerProtocol):
         players = self._heos_players()
         if not players:
             return
+        done = True
         for player in players:
             if any(
                 protocol is not player.own_protocol
                 for protocol in player.attached_protocols.values()
             ):
+                # outputs of the receiver still sit on it: try again once they moved
+                done = False
                 continue
             try:
                 await self.mass.config.save_player_config(player.player_id, {CONF_ENABLED: False})
@@ -930,6 +946,7 @@ class DenonZonePlayer(PlayerProtocol):
                 self.provider.logger.warning(
                     "Could not switch off the HEOS player of %s: %s", self.display_name, err
                 )
+                done = False
                 continue
             self.provider.logger.info(
                 "Switched off %s, the HEOS player of %s; switch it on again in its settings "
@@ -937,4 +954,5 @@ class DenonZonePlayer(PlayerProtocol):
                 player.name,
                 self.display_name,
             )
-        self.mass.config.set_protocol_value(self.protocol_id, CONF_HEOS_PLAYER_DISABLED, True)
+        if done:
+            self.mass.config.set_protocol_value(self.protocol_id, CONF_HEOS_PLAYER_DISABLED, True)

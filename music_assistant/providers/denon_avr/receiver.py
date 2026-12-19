@@ -85,7 +85,12 @@ class DenonReceiver:
     @property
     def model(self) -> str:
         """Return the model of the receiver."""
-        return self.avr.model_name or "AV receiver"
+        # some receivers mark the model ("*AVR-X2000") or put the brand in front of it
+        model = (self.avr.model_name or "").strip().lstrip("*").strip()
+        brand = self.manufacturer
+        if brand and model.lower().startswith(brand.lower() + " "):
+            model = model[len(brand) + 1 :]
+        return model or "AV receiver"
 
     @property
     def serial_number(self) -> str | None:
