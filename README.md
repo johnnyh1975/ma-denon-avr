@@ -49,9 +49,11 @@ in dev mode. It needs only curl: uv, Python 3.14, the AirPlay sender and, on mac
 fetched into the test folder. No Homebrew, git or admin rights.
 
 ```bash
-curl -fsSL https://github.com/johnnyh1975/ma-denon-avr/archive/refs/heads/main.tar.gz | tar -xz
-ma-denon-avr-main/scripts/run_test_server.sh     # server in ~/ma-denon-test
+bash scripts/run_test_server.sh     # server in ~/ma-denon-test
 ```
+
+While the repository is private, download it through the browser (Code, Download ZIP) instead of
+cloning it.
 
 Open `http://localhost:8095`, finish the setup, and add "Denon & Marantz AVR" (and
 AirPlay, HEOS) under Settings, Providers.
