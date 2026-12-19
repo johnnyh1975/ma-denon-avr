@@ -97,3 +97,39 @@ async def test_without_ssdp_only_the_configured_receivers_are_used() -> None:
 
     discover.assert_not_awaited()
     assert len(mass.players.register.await_args_list) == 1
+
+
+async def test_a_receiver_at_a_new_address_replaces_the_old_connection() -> None:
+    """The receiver found again under another IP: its protocols move, the old one closes."""
+    provider, mass = _provider(**{CONF_SSDP_DISCOVERY: False, CONF_MANUAL_IPS: ["192.168.1.60"]})
+
+    async def setup_anywhere(receiver: DenonReceiver) -> None:
+        host = receiver.host
+        receiver.host = "192.168.1.60"
+        await _setup(receiver)
+        receiver.host = host
+
+    close = AsyncMock()
+    with (
+        patch.object(provider_module, "get_mac_address", AsyncMock(return_value=None)),
+        patch.object(DenonReceiver, "async_setup", setup_anywhere),
+        patch.object(DenonReceiver, "async_close", close),
+    ):
+        await provider.discover_players()
+        protocol = mass.players.register.await_args_list[0].args[0]
+        protocol.refresh = MagicMock()
+        mass.players.get_protocol = MagicMock(return_value=protocol)
+        old = provider._receivers["192.168.1.60"]
+
+        provider.config.get_value = lambda key, default=None: {
+            CONF_SSDP_DISCOVERY: False,
+            CONF_MANUAL_IPS: ["192.168.1.61"],
+            CONF_EXTRA_ZONES: [],
+            CONF_USE_TELNET: False,
+        }.get(key, default)
+        await provider.discover_players()
+
+    assert protocol.receiver is not old
+    assert protocol.receiver.host == "192.168.1.61"
+    assert list(provider._receivers) == ["192.168.1.61"]
+    close.assert_awaited_once()

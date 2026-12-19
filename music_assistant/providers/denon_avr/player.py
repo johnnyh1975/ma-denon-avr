@@ -487,6 +487,8 @@ class DenonZonePlayer(PlayerProtocol):
         :param receiver: The receiver object that replaces the old one.
         """
         self._remove_listener()
+        if self.receiver.protocols.get(self.zone) is self:
+            del self.receiver.protocols[self.zone]
         self.receiver = receiver
         receiver.protocols[self.zone] = self
         self._remove_listener = self._listen(receiver)
@@ -704,10 +706,19 @@ class DenonZonePlayer(PlayerProtocol):
                 task_id=f"{self.protocol_id}_take_over_outputs",
             )
 
+    def cancel_timers(self) -> None:
+        """Call off the delayed work of this zone: the provider unloads."""
+        self.mass.cancel_timer(f"{self.protocol_id}_take_over_outputs")
+        for zone in self.receiver.zones:
+            self.mass.cancel_timer(f"{self.protocol_id}_release_{zone}")
+
     async def on_remove(self) -> None:
         """Stop listening to the receiver when the protocol is removed for good."""
         self._remove_listener()
         self._remove_player_listener()
+        self.cancel_timers()
+        if self.receiver.protocols.get(self.zone) is self:
+            del self.receiver.protocols[self.zone]
         await super().on_remove()
 
     def hears_network(self) -> bool:

@@ -98,6 +98,8 @@ class DenonAvrProvider(PlayerProvider):
         """Close the connections to the receivers."""
         self.mass.cancel_timer(f"{self.instance_id}_rediscover")
         for receiver in self._receivers.values():
+            for protocol in receiver.protocols.values():
+                protocol.cancel_timers()
             await receiver.async_close()
         self._receivers.clear()
 
@@ -125,6 +127,22 @@ class DenonAvrProvider(PlayerProvider):
             self.mass.call_later(
                 REDISCOVERY_INTERVAL, self._rediscover, task_id=f"{self.instance_id}_rediscover"
             )
+
+    async def _replace_receiver(self, protocol: DenonZonePlayer, receiver: DenonReceiver) -> None:
+        """
+        Hand a protocol the connection of its receiver found again, and close the old one.
+
+        :param protocol: The protocol of a zone of the receiver.
+        :param receiver: The new connection to the receiver.
+        """
+        old = protocol.receiver
+        protocol.attach_receiver(receiver)
+        if old is receiver or old.protocols:
+            return
+        # the last protocol left the old connection: nothing uses it any more
+        if self._receivers.get(old.host) is old:
+            del self._receivers[old.host]
+        await old.async_close()
 
     async def _setup_receiver(self, host: str) -> None:
         """
@@ -162,13 +180,14 @@ class DenonAvrProvider(PlayerProvider):
             "Found %s %s at %s (%s)", receiver.manufacturer, receiver.model, host, receiver.name
         )
         for zone, zone_avr in receiver.zones.items():
-            if zone != ZONE_MAIN and zone_avr.power is None:
-                # the receiver reports no state for a zone it does not have
-                continue
             protocol_id = protocol_id_for(receiver_id, zone)
             if (existing := self.get_protocol(protocol_id)) is not None:
-                # the receiver came back: hand the protocol the new connection
-                cast("DenonZonePlayer", existing).attach_receiver(receiver)
+                # the receiver came back, maybe at another address: hand the protocol the
+                # new connection and close the old one
+                await self._replace_receiver(cast("DenonZonePlayer", existing), receiver)
+                continue
+            if zone != ZONE_MAIN and zone_avr.power is None:
+                # the receiver reports no state for a zone it does not have
                 continue
             if not self.mass.players.wants_protocol(protocol_id):
                 continue
