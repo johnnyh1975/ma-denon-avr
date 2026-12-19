@@ -22,6 +22,7 @@ CONF_OUTPUTS_TAKEN_OVER: Final = "outputs_taken_over"
 # the receiver's own HEOS player is switched off once, after its outputs moved here
 CONF_HEOS_PLAYER_DISABLED: Final = "heos_player_disabled"
 HEOS_DOMAIN: Final = "heos"
+DLNA_DOMAIN: Final = "dlna"
 # where the receiver's one network stream plays: a zone, or all of them (as in Denon AVR Plus)
 CONF_MUSIC_ZONE: Final = "music_zone"
 MUSIC_ALL_ZONES: Final = "all"

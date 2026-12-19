@@ -51,6 +51,7 @@ from .constants import (
     CONF_MUSIC_ZONE,
     CONF_OUTPUTS_TAKEN_OVER,
     CONF_PLAYBACK_INPUT,
+    DLNA_DOMAIN,
     HEOS_DOMAIN,
     MUSIC_ALL_ZONES,
     NETWORK_INPUTS,
@@ -787,7 +788,7 @@ class DenonZonePlayer(PlayerProtocol):
         if self.receiver.renderer is None:
             raise PlayerCommandFailed(f"{self.display_name}: no media renderer")
         try:
-            return await self.receiver.renderer.async_get_device()
+            return await self.receiver.renderer.async_get_device(self._dlna_description_urls())
         except RENDERER_ERRORS as err:
             raise PlayerCommandFailed(
                 f"{self.display_name}: the receiver's media renderer does not answer: {err}"
@@ -956,3 +957,17 @@ class DenonZonePlayer(PlayerProtocol):
             )
         if done:
             self.mass.config.set_protocol_value(self.protocol_id, CONF_HEOS_PLAYER_DISABLED, True)
+
+    def _dlna_description_urls(self) -> list[str]:
+        """Return the description URLs the DLNA provider knows for this receiver."""
+        urls: list[str] = []
+        for player in self.mass.players.iter_players(return_disabled=True):
+            for protocol in player.attached_protocols.values():
+                url = getattr(protocol, "description_url", None)
+                if (
+                    protocol.provider.domain == DLNA_DOMAIN
+                    and isinstance(url, str)
+                    and self.receiver.host in self._ip_addresses(protocol)
+                ):
+                    urls.append(url)
+        return urls

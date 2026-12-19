@@ -7,14 +7,18 @@ protocol plays the stream itself: it switches the zone to the network input and 
 stream URL to the receiver's media renderer (AVTransport). The main zone stays where it is,
 for example on the TV (zone test on an AVR-X2600H, 19.12.2026, with the HEOS app and AirPlay).
 
-The renderer is found by a unicast SSDP search to the receiver.
+The renderer is found by the description URL Music Assistant's DLNA provider already knows for
+the receiver, else by an SSDP search: unicast to the receiver, then multicast (many receivers
+answer only that), keeping the answer from the receiver's address.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 from aiohttp import ClientError
 from async_upnp_client.aiohttp import AiohttpSessionRequester
@@ -40,20 +44,33 @@ async def find_description_url(host: str) -> str | None:
 
     :param host: The IP address of the receiver.
     """
+    for target in ((host, SSDP_PORT), None):
+        if (location := await _search(host, target)) is not None:
+            return location
+    return None
+
+
+async def _search(host: str, target: tuple[str, int] | None) -> str | None:
+    """
+    Search for media renderers and return the location of the one at a host, or None.
+
+    :param host: The IP address of the receiver.
+    :param target: Where to send the search; None for the multicast group.
+    """
     found: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
     async def on_response(info: CaseInsensitiveDict) -> None:
         location = info.get("location")
-        if location and not found.done():
+        if location and urlparse(location).hostname == host and not found.done():
             found.set_result(location)
 
     try:
-        await async_search(
-            on_response,
-            timeout=SEARCH_TIMEOUT,
-            search_target=MEDIA_RENDERER,
-            target=(host, SSDP_PORT),
-        )
+        if target is None:
+            await async_search(on_response, timeout=SEARCH_TIMEOUT, search_target=MEDIA_RENDERER)
+        else:
+            await async_search(
+                on_response, timeout=SEARCH_TIMEOUT, search_target=MEDIA_RENDERER, target=target
+            )
     except OSError:
         return None
     return found.result() if found.done() else None
@@ -78,15 +95,18 @@ class ReceiverRenderer:
         self._device: DmrDevice | None = None
         self._lock = asyncio.Lock()
 
-    async def async_get_device(self) -> DmrDevice:
+    async def async_get_device(self, known_urls: Iterable[str] = ()) -> DmrDevice:
         """
         Return the renderer, finding it first if needed.
 
+        :param known_urls: Description URLs of the receiver known elsewhere (the DLNA provider).
         :raises UpnpError: When the receiver has no media renderer that answers.
         """
         async with self._lock:
             if self._device is None:
-                description_url = await find_description_url(self.host)
+                description_url = next(
+                    (url for url in known_urls if urlparse(url).hostname == self.host), None
+                ) or await find_description_url(self.host)
                 if description_url is None:
                     raise UpnpError(f"No media renderer answers at {self.host}")
                 upnp_device = await self._factory.async_create_device(description_url)
