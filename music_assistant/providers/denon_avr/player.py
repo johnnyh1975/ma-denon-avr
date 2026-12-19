@@ -234,8 +234,14 @@ class DenonZonePlayer(PlayerProtocol):
 
     @property
     def needs_poll(self) -> bool:
-        """Poll over HTTP; with telnet only now and then, as a safety net."""
-        return True
+        """
+        Poll over HTTP; with telnet only now and then, as a safety net.
+
+        One read covers every zone of the receiver, so the receiver's player polls for all
+        of them; a second zone polls only the renderer while it streams, or the receiver if
+        the receiver's player is not there.
+        """
+        return self._polls_receiver() or self._streaming
 
     @property
     def poll_interval(self) -> int:
@@ -331,7 +337,7 @@ class DenonZonePlayer(PlayerProtocol):
                 self._grouped.add(zone)
                 self._released.discard(zone)
                 self.mass.cancel_timer(f"{self.protocol_id}_release_{zone}")
-                protocol.give_up_stream()
+                await protocol.give_up_stream()
                 await protocol.join_network()
         self.refresh()
 
@@ -426,8 +432,9 @@ class DenonZonePlayer(PlayerProtocol):
 
     async def poll(self) -> None:
         """Read the state of the receiver over HTTP, and of the stream a second zone plays."""
-        with contextlib.suppress(*UNREACHABLE_ERRORS):
-            await self.receiver.async_update()
+        if self._polls_receiver():
+            with contextlib.suppress(*UNREACHABLE_ERRORS):
+                await self.receiver.async_update()
         if self._streaming:
             await self._read_stream_state()
         if (
@@ -455,6 +462,7 @@ class DenonZonePlayer(PlayerProtocol):
         self._read_state()
         if self.player is not None:
             self.update_state()
+        self._sync_groups()
 
     # --- commands ---
 
@@ -469,7 +477,7 @@ class DenonZonePlayer(PlayerProtocol):
         if self.zone == ZONE_MAIN:
             for zone, protocol in self.receiver.protocols.items():
                 if zone != ZONE_MAIN:
-                    protocol.give_up_stream()
+                    await protocol.give_up_stream()
         self._playback_pending = True
         try:
             yield
@@ -685,10 +693,18 @@ class DenonZonePlayer(PlayerProtocol):
             )
         self.refresh()
 
-    def give_up_stream(self) -> None:
-        """End the stream of this second zone: the receiver's player takes the network."""
+    async def give_up_stream(self) -> None:
+        """
+        End the music of this second zone: another zone takes the receiver's network stream.
+
+        Its queue is stopped too, or Music Assistant would restart it as a lost stream and
+        take the stream back.
+        """
         if not self._streaming:
             return
+        if self.player is not None:
+            with contextlib.suppress(PlayerCommandFailed):
+                await self.mass.players.cmd_stop(self.player.player_id)
         self._streaming = False
         self._attr_playback_state = PlaybackState.IDLE
         self._attr_current_media = None
@@ -712,27 +728,49 @@ class DenonZonePlayer(PlayerProtocol):
             and player.playback_state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
         )
 
+    def _polls_receiver(self) -> bool:
+        """Return whether this zone reads the receiver's state for every zone."""
+        if self.zone == ZONE_MAIN:
+            return True
+        main = self.receiver.protocols.get(ZONE_MAIN)
+        return main is None or main.player is None
+
     def _on_player_updated(self, event: MassEvent) -> None:
         """
         Show the zones that hear the music as synced once this player plays.
 
         :param event: The update of this player.
         """
-        members = self.group_members
-        if members == self._shown_members:
+        self._sync_groups()
+
+    def _sync_groups(self) -> None:
+        """
+        Publish which zones hear the music of another zone, once that changed.
+
+        The zones with music first: a zone reads its sync leader from them. A zone that
+        is switched on while another plays shows synced at once, so play on it goes to
+        the zone with the music instead of taking the receiver's one stream from it.
+        """
+        protocols = list(self.receiver.protocols.values())
+        changed = False
+        for protocol in protocols:
+            members = protocol.group_members
+            if members != protocol._shown_members:
+                protocol._shown_members = members
+                changed = True
+        if not changed:
             return
-        self._shown_members = members
-        # this player first: a zone reads its sync leader from it
-        self.update_state()
-        for protocol in self.receiver.protocols.values():
-            if protocol is not self and protocol.player is not None:
-                protocol.update_state()
+        for leads in (True, False):
+            for protocol in protocols:
+                if protocol.player is not None and bool(protocol._shown_members) is leads:
+                    protocol.update_state()
 
     def _on_receiver_changed(self) -> None:
         """Telnet reported a change of this zone: the library already applied it."""
         self._read_state()
         if self.player is not None:
             self.update_state()
+        self._sync_groups()
 
     def _read_state(self) -> None:
         """Copy the state the denonavr library holds into the reported values."""

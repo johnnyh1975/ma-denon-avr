@@ -52,23 +52,18 @@ POLL_INTERVAL_TELNET: Final = 60
 REDISCOVERY_INTERVAL: Final = 300
 
 # inputs over which a stream arrives from the network: Music Assistant's own audio paths
-# (AirPlay, DLNA, Sendspin via AirPlay) land on one of these, so they are no foreign source
+# (AirPlay, DLNA, Sendspin via AirPlay) land on one of these, so they are no foreign source.
+# Bluetooth, USB, Spotify Connect and internet radio are sources of their own: reported as
+# such, and never switched off or grouped as Music Assistant's music
 NETWORK_INPUTS: Final = frozenset(
     {
         "airplay",
-        "bluetooth",
         "heos music",
-        "internet radio",
         "media server",
         "net",
         "network",
         "online music",
         "server",
-        "usb/ipod",
-        "usb",
-        "ipod/usb",
-        "spotify",
-        "spotifyconnect",
     }
 )
 

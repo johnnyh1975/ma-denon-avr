@@ -69,6 +69,12 @@ zone (Music Assistant moves the queue): the zone plays on over the renderer and 
 off if it played the network. A zone's own playback switches off the other zones on the network,
 as they would hear its stream too, unless they are grouped with it.
 
+Bluetooth, USB, Spotify Connect and internet radio count as sources of their own, not as the
+network stream: a zone on them is never switched off or grouped as Music Assistant's music.
+
+Switching the main zone on while Zone 2 plays: if the main zone is on its network input it hears
+Zone 2's music and shows synced to it, and play on the receiver's player goes to Zone 2.
+
 It works the other way round as well: while Zone 2 plays its own music, grouping the receiver's
 player with Zone 2 (or switching the main zone to its network input by hand) lets the main zone
 hear Zone 2's music, and the receiver's player shows as synced to Zone 2.
@@ -98,7 +104,8 @@ Assistant (or Denon AVR Plus) usually holds. All reads and commands go over the 
 2016 and later models, the status XML before), which takes any number of clients. One read covers
 every zone and notifies all zone protocols. Telnet pushes changes at once, but most receivers take
 only one telnet client, which Home Assistant often holds. So telnet is an advanced, opt-in setting;
-without it, or while it is not connected, each zone polls every 10 seconds, with it every 60.
+without it, or while it is not connected, the receiver's player polls every 10 seconds for all zones, with
+it every 60; a second zone polls only the renderer while it plays music of its own.
 
 Some settings are only known over telnet (dimmer, sleep timer, ECO mode): their options appear
 once telnet reported them. Tone control and the Audyssey settings are read over HTTP.

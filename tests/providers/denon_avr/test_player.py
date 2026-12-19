@@ -834,6 +834,11 @@ async def test_the_receivers_player_takes_the_stream_of_zone_2(scenario: Scenari
     # zone 2 stays on the network and now hears the receiver's music
     assert zone_player.synced_to == player.player_id
     assert renderer.async_set_transport_uri.await_count == 1
+    # zone 2's own queue ended with its stream, so it is not restarted as a lost stream
+    renderer.async_stop.assert_awaited()
+    zone_queue = scenario.mass.player_queues.get(zone_player.player_id)
+    assert zone_queue is not None
+    assert zone_queue.state != PlaybackState.PLAYING
 
 
 async def test_zone_2_takes_the_stream_of_the_receivers_player(scenario: Scenario) -> None:
@@ -929,4 +934,35 @@ async def test_a_main_zone_switched_to_the_network_hears_zone_2(scenario: Scenar
     extra[ZONE_2].refresh()
     await scenario.idle()
 
+    assert player.synced_to == zone_player.player_id
+
+
+async def test_switching_the_main_zone_on_joins_the_music_of_zone_2(scenario: Scenario) -> None:
+    """Main zone on while zone 2 plays: it hears zone 2's music, and play on it goes there."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    player = _player(main)
+    zone_player = _player(extra[ZONE_2])
+    await scenario.play(zone_player.player_id)
+    fakes[ZONE_MAIN].power = "STANDBY"
+    fakes[ZONE_MAIN].input_func = "HEOS Music"
+    main.refresh()
+    await scenario.idle()
+
+    await scenario.mass.players.cmd_power(player.player_id, True)
+    await scenario.idle()
+
+    assert fakes[ZONE_MAIN].power == "ON"
+    assert player.synced_to == zone_player.player_id
+    assert renderer.async_set_transport_uri.await_count == 1
+    assert zone_player.playback_state == PlaybackState.PLAYING
+
+    # play on the receiver's player goes to the zone with the music
+    await scenario.mass.players.cmd_play(player.player_id)
+    await scenario.idle()
+    assert renderer.async_set_transport_uri.await_count == 1
+    assert zone_player.playback_state == PlaybackState.PLAYING
     assert player.synced_to == zone_player.player_id
