@@ -40,16 +40,18 @@ from music_assistant_models.player import (
     PlayerSource,
 )
 
-from music_assistant.constants import MAIN_ZONE, PlaybackMethod
+from music_assistant.constants import CONF_ENABLED, MAIN_ZONE, PlaybackMethod
 from music_assistant.helpers.upnp import create_didl_metadata
 from music_assistant.helpers.util import is_valid_mac_address, normalize_mac_for_matching
 from music_assistant.models.player_protocol import PlayerProtocol
 
 from .constants import (
     ACTION_TAKE_OVER_OUTPUTS,
+    CONF_HEOS_PLAYER_DISABLED,
     CONF_MUSIC_ZONE,
     CONF_OUTPUTS_TAKEN_OVER,
     CONF_PLAYBACK_INPUT,
+    HEOS_DOMAIN,
     MUSIC_ALL_ZONES,
     NETWORK_INPUTS,
     OPT_BASS,
@@ -273,6 +275,13 @@ class DenonZonePlayer(PlayerProtocol):
                         required=False,
                         hidden=True,
                     ),
+                    ConfigEntry(
+                        key=CONF_HEOS_PLAYER_DISABLED,
+                        type=ConfigEntryType.BOOLEAN,
+                        default_value=False,
+                        required=False,
+                        hidden=True,
+                    ),
                 ]
                 if self.zone == ZONE_MAIN
                 else []
@@ -325,6 +334,13 @@ class DenonZonePlayer(PlayerProtocol):
             await self.receiver.async_update()
         if self._streaming:
             await self._read_stream_state()
+        if (
+            self.zone == ZONE_MAIN
+            and self.get_config_value(CONF_OUTPUTS_TAKEN_OVER, False)
+            and not self.get_config_value(CONF_HEOS_PLAYER_DISABLED, False)
+        ):
+            # HEOS may find the receiver later than this provider
+            await self._disable_heos_player_once()
 
     def attach_receiver(self, receiver: DenonReceiver) -> None:
         """
@@ -705,6 +721,7 @@ class DenonZonePlayer(PlayerProtocol):
                 err,
             )
         self.mass.config.set_protocol_value(self.protocol_id, CONF_OUTPUTS_TAKEN_OVER, True)
+        await self._disable_heos_player_once()
 
     def _mac_addresses(self, protocol: PlayerProtocol) -> set[str]:
         """Return the MAC addresses a protocol knows of its device, as they are compared."""
@@ -872,3 +889,52 @@ class DenonZonePlayer(PlayerProtocol):
                 if zone not in after:
                     await self._music_off(zone)
         self.refresh()
+
+    def _heos_players(self) -> list[Player]:
+        """Return the enabled HEOS players of this receiver, found by its IP address."""
+        host = self.receiver.host
+        found: list[Player] = []
+        for player in self.mass.players.iter_players():
+            own = player.own_protocol
+            if own is None or own.provider.domain != HEOS_DOMAIN:
+                continue
+            addresses = {v for k, v in own.identifiers if k == IdentifierType.IP_ADDRESS}
+            if own.device_info.ip_address == host or host in addresses:
+                found.append(player)
+        return found
+
+    async def _disable_heos_player_once(self) -> None:
+        """
+        Switch the receiver's own HEOS player off, once.
+
+        This player plays over AirPlay, DLNA or Sendspin and controls the receiver, so the
+        HEOS player would only be a second player of the same receiver. It is switched off
+        once, as Denon AVR Plus does in Home Assistant; the user can switch it on again in
+        the player settings, and it stays on then. A HEOS player that still carries outputs
+        of other providers (the take-over failed) is left alone.
+        """
+        if self.player is None or self.get_config_value(CONF_HEOS_PLAYER_DISABLED, False):
+            return
+        players = self._heos_players()
+        if not players:
+            return
+        for player in players:
+            if any(
+                protocol is not player.own_protocol
+                for protocol in player.attached_protocols.values()
+            ):
+                continue
+            try:
+                await self.mass.config.save_player_config(player.player_id, {CONF_ENABLED: False})
+            except Exception as err:  # noqa: BLE001 - a refused save must not break the protocol
+                self.provider.logger.warning(
+                    "Could not switch off the HEOS player of %s: %s", self.display_name, err
+                )
+                continue
+            self.provider.logger.info(
+                "Switched off %s, the HEOS player of %s; switch it on again in its settings "
+                "to use HEOS groups",
+                player.name,
+                self.display_name,
+            )
+        self.mass.config.set_protocol_value(self.protocol_id, CONF_HEOS_PLAYER_DISABLED, True)

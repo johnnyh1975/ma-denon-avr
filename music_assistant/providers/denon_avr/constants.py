@@ -19,6 +19,9 @@ ACTION_TAKE_OVER_OUTPUTS: Final = "take_over_outputs"
 # stored on the protocol once the outputs were taken over by themselves, so that a user who
 # moves them back later is not overruled
 CONF_OUTPUTS_TAKEN_OVER: Final = "outputs_taken_over"
+# the receiver's own HEOS player is switched off once, after its outputs moved here
+CONF_HEOS_PLAYER_DISABLED: Final = "heos_player_disabled"
+HEOS_DOMAIN: Final = "heos"
 # where the receiver's one network stream plays: a zone, or all of them (as in Denon AVR Plus)
 CONF_MUSIC_ZONE: Final = "music_zone"
 MUSIC_ALL_ZONES: Final = "all"

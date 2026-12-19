@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 import pytest
 from music_assistant_models.enums import IdentifierType, PlayerFeature, ProtocolRole
 
+from music_assistant.constants import CONF_PLAYERS
 from music_assistant.providers.denon_avr.constants import (
     CONF_MUSIC_ZONE,
     CONF_PLAYBACK_INPUT,
@@ -149,6 +150,12 @@ async def _register_zone(
     await scenario.mass.players.register(protocol)
     await scenario.settle()
     return protocol
+
+
+def _enabled(scenario: Scenario, player_id: str) -> bool:
+    """Return whether a player is switched on in its config."""
+    raw = scenario.mass.config.get(f"{CONF_PLAYERS}/{player_id}") or {}
+    return bool(raw.get("enabled", True))
 
 
 def _player(protocol: DenonZonePlayer) -> Player:
@@ -574,30 +581,52 @@ async def test_zone_2_plays_on_its_own_over_the_renderer(scenario: Scenario) -> 
 # --- HEOS ---
 
 
-async def test_heos_stays_a_player_of_its_own_and_keeps_playing(scenario: Scenario) -> None:
+async def test_the_heos_player_is_switched_off_once(scenario: Scenario) -> None:
     """
-    The receiver's HEOS player stays a separate player that still plays.
+    The receiver's HEOS player is switched off once; switched on again, it stays on.
 
     HEOS and this provider both stand for the receiver and rank the same, so the players
-    controller does not put them on one player. Music Assistant's AirPlay path is on the
-    receiver's player; HEOS keeps working for HEOS groups on its own player.
+    controller keeps them apart. Playback goes over AirPlay on the receiver's player, so the
+    HEOS player would be a second player of the same receiver (as Denon AVR Plus decides in
+    Home Assistant). A user with HEOS groups switches it on again, and it still plays.
     """
     zone, airplay_receiver, _ = await _receiver_with_airplay(scenario)
+    # HEOS finds the receiver later than this provider
     heos = await scenario.add_provider("heos")
     heos_player = heos.protocol(
         "12345678",
         "Living Room",
         identifiers={IdentifierType.UUID: "12345678", IdentifierType.IP_ADDRESS: AVR_IP},
     )
+    other_heos = heos.protocol(
+        "87654321",
+        "Kitchen",
+        identifiers={IdentifierType.UUID: "87654321", IdentifierType.IP_ADDRESS: "192.168.1.61"},
+    )
     await scenario.register(heos_player)
+    await scenario.register(other_heos)
+    await scenario.advance(30)
     await scenario.idle()
 
-    player = _player(zone)
-    assert airplay_receiver.player is player
-    assert heos_player.player is not None
-    assert heos_player.player is not player
+    assert airplay_receiver.player is _player(zone)
+    switched_off = [
+        player_id
+        for player_id, raw in (scenario.mass.config.get(CONF_PLAYERS) or {}).items()
+        if not raw.get("enabled", True)
+    ]
+    assert len(switched_off) == 1
+    heos_id = switched_off[0]
+    assert heos_player.player is None
+    assert other_heos.player is not None
+    assert other_heos.player.enabled is True
 
-    await scenario.play(heos_player.player.player_id)
+    await scenario.mass.config.save_player_config(heos_id, {"enabled": True})
+    await scenario.advance(30)
+    await scenario.idle()
+    heos_state = scenario.mass.players.get_player(heos_id)
+    assert heos_state is not None
+    assert heos_state.enabled is True
+    await scenario.play(heos_id)
     assert [command[0] for command in heos_player.commands] == ["play_media"]
 
 
@@ -629,6 +658,8 @@ async def test_outputs_on_the_heos_player_move_to_the_receiver(scenario: Scenari
         await scenario.register(protocol)
     await scenario.idle()
     assert airplay_receiver.player is heos_player.player
+    assert heos_player.player is not None
+    heos_id = heos_player.player.player_id
 
     denon = await scenario.add_provider("denon_avr")
     receiver, _ = _receiver()
@@ -641,10 +672,8 @@ async def test_outputs_on_the_heos_player_move_to_the_receiver(scenario: Scenari
     player = _player(zone)
     assert airplay_receiver.player is player
     assert bridge.player is player
-    assert heos_player.player is not None
-    assert heos_player.player is not player
-    await scenario.play(heos_player.player.player_id)
-    assert [command[0] for command in heos_player.commands] == ["play_media"]
+    # the HEOS player is switched off once its outputs moved
+    assert _enabled(scenario, heos_id) is False
 
     # the user takes AirPlay off again: it stays off, also after a restart
     await scenario.mass.players.unlink_protocol(airplay_receiver.protocol_id)
