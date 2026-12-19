@@ -63,7 +63,11 @@ A second zone that hears the receiver's music (switched to its network input by 
 receiver or in another app) shows in Music Assistant as **synced** to the receiver's player: the
 same music, and play, pause and next go to the receiver's queue. Grouping the zone with the
 receiver's player in Music Assistant does the same from the other side: the zone is switched on
-and to its network input. Ungrouping switches it off, but only while it still plays the network.
+and to its network input. Ungrouping switches it off a moment later, but only while it still
+plays the network. Taking the receiver's player itself out of the group hands the music to the
+zone (Music Assistant moves the queue): the zone plays on over the renderer and the main zone goes
+off if it played the network. A zone's own playback switches off the other zones on the network,
+as they would hear its stream too.
 The zones chosen in "Music plays in" are part of the receiver's player itself and are not shown as
 synced.
 

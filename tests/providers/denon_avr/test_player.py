@@ -855,3 +855,30 @@ async def test_zone_2_takes_the_stream_of_the_receivers_player(scenario: Scenari
     assert zone_player.playback_state == PlaybackState.PLAYING
     assert zone_player.synced_to is None
     renderer.async_play.assert_awaited()
+
+
+async def test_taking_the_receiver_out_hands_the_music_to_zone_2(scenario: Scenario) -> None:
+    """Ungrouping the receiver's player: zone 2 plays on by itself, the main zone goes off."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    player = _player(main)
+    zone_player = _player(extra[ZONE_2])
+    await scenario.play(player.player_id)
+    fakes[ZONE_MAIN].input_func = "AirPlay"
+    await scenario.mass.players.cmd_group(zone_player.player_id, player.player_id)
+    await scenario.idle()
+    assert zone_player.synced_to == player.player_id
+
+    await scenario.mass.players.cmd_ungroup(player.player_id)
+    await scenario.advance(20)
+    await scenario.idle()
+
+    fakes[ZONE_2].async_power_off.assert_not_awaited()
+    assert fakes[ZONE_2].power == "ON"
+    renderer.async_play.assert_awaited()
+    assert zone_player.synced_to is None
+    assert zone_player.playback_state == PlaybackState.PLAYING
+    fakes[ZONE_MAIN].async_power_off.assert_awaited()
