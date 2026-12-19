@@ -398,6 +398,7 @@ class DenonZonePlayer(PlayerProtocol):
                         category="receiver",
                         type=ConfigEntryType.ACTION,
                         action=ACTION_TAKE_OVER_OUTPUTS,
+                        advanced=True,
                     ),
                     # kept by the provider itself; declared so the stored values are read back
                     ConfigEntry(
@@ -832,7 +833,6 @@ class DenonZonePlayer(PlayerProtocol):
                 type=ConfigEntryType.STRING,
                 default_value=LEAVE_OFF,
                 options=leave_options,
-                advanced=True,
             ),
         ]
         if own_inputs:
@@ -847,7 +847,6 @@ class DenonZonePlayer(PlayerProtocol):
                     ],
                     depends_on=CONF_LEAVE_ACTION,
                     depends_on_value=LEAVE_INPUT,
-                    advanced=True,
                 )
             )
         if self.zone != ZONE_MAIN:

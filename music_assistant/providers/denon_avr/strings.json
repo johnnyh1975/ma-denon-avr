@@ -1,7 +1,7 @@
 {
   "config_categories": {
     "receiver": "Receiver",
-    "zones": "Zones and the network stream"
+    "zones": "Zones playing together"
   },
   "config_entries": {
     "ssdp_discovery": {
@@ -25,10 +25,10 @@
       "description": "Most receivers accept only one telnet connection at a time. Turn this on only if no other controller (such as Home Assistant) uses telnet with this receiver. Without it, Music Assistant reads the receiver every 10 seconds."
     },
     "playback_input": {
-      "label": "Input to select when Music Assistant starts playback",
-      "description": "For the main zone: the receiver switches to AirPlay or the network input by itself when a stream arrives, so pick an input only if yours does not. For Zone 2 and Zone 3: the input the zone plays the receiver's network stream on; automatic picks the zone's network input (HEOS Music, Online Music or NET).",
+      "label": "Input for playback",
+      "description": "The input the zone switches to when Music Assistant starts playback. Automatic: the main zone switches to AirPlay or the network by itself; Zone 2 and Zone 3 take their network input (HEOS Music, Online Music or NET). Pick an input only if this does not work for your receiver.",
       "options": {
-        "__auto__": "Automatic (the receiver switches)"
+        "__auto__": "Automatic"
       }
     },
     "take_over_outputs": {
@@ -36,24 +36,24 @@
       "description": "If the receiver's AirPlay or DLNA output sits on another player (for example its HEOS player), move it to this player. The other player stays and keeps playing over HEOS."
     },
     "leave_action": {
-      "label": "When this zone leaves the music",
-      "description": "What the zone does when it no longer plays Music Assistant's music: taken out of a group, or another zone of the receiver starts music of its own (the receiver has one network stream). Only a zone that still plays the network is touched; a film is never ended.",
+      "label": "When this zone stops playing along",
+      "description": "What the zone does when it no longer plays music from Music Assistant: you took it out of a group, or another zone of the receiver started music of its own (the receiver has one network stream for all zones). Only a zone that is still on the network input is touched, so a film never ends.",
       "options": {
         "off": "Switch off",
-        "input": "Switch to another input",
-        "keep": "Leave it as it is"
+        "input": "Switch to an input",
+        "keep": "Do nothing"
       }
     },
     "leave_input": {
       "label": "Input to switch to",
-      "description": "The input the zone switches to when it leaves the music. Only inputs that do not use the network are listed."
+      "description": "Used with \"Switch to an input\". Only inputs that do not use the network are listed."
     },
     "on_taken_over": {
-      "label": "When the receiver's player takes the network",
-      "description": "The receiver has one network stream. When the receiver's player starts music while this zone plays its own, this zone either hears the new music (and shows synced to the receiver's player) or leaves the music as set above.",
+      "label": "When the receiver's player starts other music",
+      "description": "The receiver has one network stream for all zones. If the receiver's player starts music while this zone plays music of its own, this zone can play along (it then shows grouped with the receiver's player) or stop playing along as set above.",
       "options": {
-        "listen": "Hear the new music",
-        "leave": "Leave the music"
+        "listen": "Play along",
+        "leave": "Stop playing along"
       }
     }
   },
