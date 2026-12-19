@@ -1,41 +1,61 @@
 #!/usr/bin/env bash
 # Start a Music Assistant server with this provider, for a test at the receivers.
 #
-# It sets up its own checkout of music-assistant/server (the commit in MA_SERVER_REF), with
-# its own data folder, so it runs beside an existing Music Assistant without touching it.
-# The server loads the provider straight from this repository (dev mode,
-# --dev-providers-dir), so a `git pull` here is enough to test a newer state.
+# It sets up its own copy of music-assistant/server (the commit in MA_SERVER_REF) and its own
+# data folder, so it runs beside an existing Music Assistant without touching it. The server
+# loads the provider straight from this repository (dev mode, --dev-providers-dir).
 #
-# Needs: git, uv (https://docs.astral.sh/uv/), FFmpeg 8 or later on the PATH, and a computer
-# in the receivers' network (Linux or macOS; the first run downloads about 1 GB, PyTorch included).
+# Needs only curl and a computer (macOS or Linux) in the receivers' network: uv, Python 3.14
+# and, on macOS, FFmpeg are fetched into the test folder when they are missing. No Homebrew,
+# no git and no admin rights. The first run downloads about 1 GB, PyTorch included.
+#
 # Usage: scripts/run_test_server.sh [folder for the test server, default ~/ma-denon-test]
-# Then open http://<this computer>:8095 and finish the setup there.
+# Then open http://localhost:8095 and finish the setup there.
 set -euo pipefail
-if ! ffmpeg -version 2>/dev/null | head -n1 | grep -Eq 'ffmpeg version n?([89]|[1-9][0-9])\.'; then
-  echo "Music Assistant needs FFmpeg 8 or later on the PATH" >&2
-  exit 1
-fi
 here="$(cd "$(dirname "$0")/.." && pwd)"
 base="${1:-$HOME/ma-denon-test}"
 ref="$(cat "${here}/MA_SERVER_REF")"
 server="${base}/server"
+bin="${base}/bin"
+mkdir -p "${bin}"
+export PATH="${bin}:${PATH}"
+os="$(uname -s)"
+arch="$(uname -m)"
+[[ "${arch}" == "arm64" ]] && arch="aarch64"
 
-mkdir -p "${base}"
-if [[ ! -d "${server}/.git" ]]; then
-  git init -q "${server}"
-  git -C "${server}" remote add origin https://github.com/music-assistant/server
-fi
-if [[ "$(git -C "${server}" rev-parse HEAD 2>/dev/null || true)" != "${ref}" ]]; then
-  git -C "${server}" fetch -q --depth 1 origin "${ref}"
-  git -C "${server}" checkout -q --force FETCH_HEAD
+ffmpeg_ok() {
+  ffmpeg -version 2>/dev/null | head -n1 | grep -Eq 'ffmpeg version n?([89]|[1-9][0-9])\.'
+}
+
+# uv, the Python installer the server uses
+if ! command -v uv >/dev/null; then
+  case "${os}" in
+    Darwin) target="${arch}-apple-darwin" ;;
+    Linux) target="${arch}-unknown-linux-gnu" ;;
+    *) echo "Unsupported system: ${os}" >&2; exit 1 ;;
+  esac
+  echo "Fetching uv ..."
+  curl -fsSL "https://github.com/astral-sh/uv/releases/latest/download/uv-${target}.tar.gz" |
+    tar -xz -C "${bin}" --strip-components 1
 fi
 
-# a .venv inside the checkout also switches the server to dev mode
+# the server, as a source archive of the pinned commit
+if [[ "$(cat "${server}/.ref" 2>/dev/null || true)" != "${ref}" ]]; then
+  echo "Fetching Music Assistant ${ref:0:7} ..."
+  rm -rf "${server:?}"
+  mkdir -p "${server}"
+  curl -fsSL "https://github.com/music-assistant/server/archive/${ref}.tar.gz" |
+    tar -xz -C "${server}" --strip-components 1
+  echo "${ref}" > "${server}/.ref"
+fi
+
+# a .venv inside the server folder also switches the server to dev mode
 if [[ ! -x "${server}/.venv/bin/python" ]]; then
   uv venv -q -p 3.14 "${server}/.venv"
 fi
+py="${server}/.venv/bin/python"
 requirements="$(
-  "${server}/.venv/bin/python" - "${here}" "${server}" <<'EOF'
+  "${py}" -I - "${here}" "${server}" <<'EOF'
 import json, sys
 from pathlib import Path
 
@@ -51,13 +71,44 @@ for manifest in manifests:
 print(" ".join(dict.fromkeys(reqs)))
 EOF
 )"
+echo "Installing the server and its players ..."
+export URLLIB3_NO_OVERRIDE=1
 # shellcheck disable=SC2086 # one argument per requirement
-VIRTUAL_ENV="${server}/.venv" uv pip install -q --no-config -e "${server}" ${requirements}
+VIRTUAL_ENV="${server}/.venv" uv pip install -q -e "${server}" ${requirements}
 
+# the AirPlay sender, a binary the server does not ship in its source
+if ! ls "${server}"/music_assistant/providers/airplay/bin/cliairplay-* >/dev/null 2>&1; then
+  echo "Fetching the AirPlay sender ..."
+  (cd "${server}" && "${py}" -m scripts.fetch_airplay_cli) ||
+    echo "AirPlay sender not available: AirPlay will not play" >&2
+fi
+
+# FFmpeg 8 or later; on macOS without it, static builds from PyPI into the test folder
+if ! ffmpeg_ok && [[ "${os}" == "Darwin" ]]; then
+  echo "Fetching FFmpeg ..."
+  tools="${base}/tools"
+  [[ -x "${tools}/bin/python" ]] || uv venv -q -p 3.14 "${tools}"
+  VIRTUAL_ENV="${tools}" uv pip install -q "imageio-ffmpeg==0.8.2" "ffmpeg-binaries==1.1.0"
+  ln -sf "$("${tools}/bin/python" -I -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" \
+    "${bin}/ffmpeg"
+  ln -sf "$("${tools}/bin/python" -I -c 'import pathlib, ffmpeg; print(pathlib.Path(ffmpeg.__file__).parent / "binaries/ffprobe")')" \
+    "${bin}/ffprobe"
+  chmod +x "$(readlink "${bin}/ffmpeg")" "$(readlink "${bin}/ffprobe")"
+fi
+if ! ffmpeg_ok; then
+  echo "Music Assistant needs FFmpeg 8 or later on the PATH" >&2
+  exit 1
+fi
+
+echo
 echo "Music Assistant ${ref:0:7} with the Denon & Marantz AVR provider from ${here}"
-echo "Data in ${base}/data. Stop with Ctrl+C."
+echo "Open http://localhost:8095. Data in ${base}/data. Stop with Ctrl+C."
+if [[ "${os}" == "Darwin" ]]; then
+  echo "macOS may ask whether Terminal may find devices on the local network and whether"
+  echo "python may accept incoming connections: allow both, or no receiver is found or plays."
+fi
 cd "${server}"
-PYTHONDEVMODE=1 exec "${server}/.venv/bin/python" -m music_assistant \
+PYTHONDEVMODE=1 exec "${py}" -m music_assistant \
   --data-dir "${base}/data" \
   --dev-providers-dir "${here}/music_assistant/providers" \
   --log-level "${LOG_LEVEL:-info}"

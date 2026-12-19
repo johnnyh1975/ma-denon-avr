@@ -43,15 +43,17 @@ pytest tests/providers/denon_avr
 
 ## Try it on real receivers
 
-`scripts/run_test_server.sh` sets up its own server checkout and data folder (beside an existing
+`scripts/run_test_server.sh` sets up its own server copy and data folder (beside an existing
 Music Assistant, which it does not touch) and loads the provider straight from this repository
-in dev mode. It needs git, [uv](https://docs.astral.sh/uv/) and FFmpeg 8 or later.
+in dev mode. It needs only curl: uv, Python 3.14, the AirPlay sender and, on macOS, FFmpeg are
+fetched into the test folder. No Homebrew, git or admin rights.
 
 ```bash
-scripts/run_test_server.sh            # server in ~/ma-denon-test
+curl -fsSL https://github.com/johnnyh1975/ma-denon-avr/archive/refs/heads/main.tar.gz | tar -xz
+ma-denon-avr-main/scripts/run_test_server.sh     # server in ~/ma-denon-test
 ```
 
-Open `http://<this computer>:8095`, finish the setup, and add "Denon & Marantz AVR" (and
+Open `http://localhost:8095`, finish the setup, and add "Denon & Marantz AVR" (and
 AirPlay, HEOS) under Settings, Providers.
 
 ## Library
