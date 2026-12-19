@@ -129,7 +129,9 @@ Assistant (or Denon AVR Plus) usually holds. All reads and commands go over the 
 every zone and notifies all zone protocols. Telnet pushes changes at once, but most receivers take
 only one telnet client, which Home Assistant often holds. So telnet is an advanced, opt-in setting;
 without it, or while it is not connected, the receiver's player polls every 10 seconds for all zones, with
-it every 60; a second zone polls only the renderer while it plays music of its own.
+it every 60; a second zone polls only the renderer while it plays music of its own. The slow sound
+settings (tone control, Audyssey) are read on every sixth poll only, and right after a command
+that changes them; a command reads the zones back, not the settings.
 
 Some settings are only known over telnet (dimmer, sleep timer, ECO mode): their options appear
 once telnet reported them. Tone control and the Audyssey settings are read over HTTP.

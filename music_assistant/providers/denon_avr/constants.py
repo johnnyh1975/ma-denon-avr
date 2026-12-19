@@ -48,6 +48,8 @@ VOLUME_MAX_LEVEL: Final = 98
 # HTTP poll interval while telnet does not push changes, and with telnet as a safety net
 POLL_INTERVAL: Final = 10
 POLL_INTERVAL_TELNET: Final = 60
+# the sound settings (tone control, Audyssey) are slow to read: every this many polls only
+SETTINGS_POLL_EVERY: Final = 6
 # how often receivers that could not be reached are tried again
 REDISCOVERY_INTERVAL: Final = 300
 

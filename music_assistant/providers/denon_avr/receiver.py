@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 from denonavr import DenonAVR
 from denonavr.exceptions import AvrNetworkError, AvrTimoutError, DenonAvrError
 
-from .constants import EXTRA_ZONES, ZONE_MAIN
+from .constants import EXTRA_ZONES, SETTINGS_POLL_EVERY, ZONE_MAIN
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -72,6 +72,7 @@ class DenonReceiver:
         self.protocols: dict[str, DenonZonePlayer] = {}
         self._listeners: dict[str, list[ZoneListener]] = {}
         self._update_lock = asyncio.Lock()
+        self._updates_since_settings = 0
         self._telnet_task: asyncio.Task[None] | None = None
 
     # --- identity ---
@@ -122,7 +123,7 @@ class DenonReceiver:
         :raises DenonAvrError: When the receiver can not be reached or is no AVR.
         """
         await self.avr.async_setup()
-        await self.async_update()
+        await self.async_update(settings=True)
         if self.use_telnet:
             self.avr.register_callback("ALL", self._on_telnet_event)
             await self._async_telnet_connect()
@@ -149,15 +150,29 @@ class DenonReceiver:
 
     # --- state ---
 
-    async def async_update(self) -> None:
-        """Read the state of every zone over HTTP, plus tone control and Audyssey."""
+    async def async_update(self, settings: bool | None = None) -> None:
+        """
+        Read the state of every zone over HTTP, and now and then tone control and Audyssey.
+
+        The sound settings are slow to read and seldom change outside a command that reads
+        them back itself: they are read on every SETTINGS_POLL_EVERY-th update only.
+
+        :param settings: True to read the sound settings now, False to leave them out,
+            None to read them when it is their turn.
+        """
+        if settings is None:
+            settings = self._updates_since_settings >= SETTINGS_POLL_EVERY - 1
         async with self._update_lock:
             try:
                 for zone in self.zones.values():
                     await zone.async_update()
-                # these two are read separately and only exist on the main zone
-                await self.avr.async_update_tonecontrol()
-                await self._async_update_audyssey()
+                if settings:
+                    # these two are read separately and only exist on the main zone
+                    await self.avr.async_update_tonecontrol()
+                    await self._async_update_audyssey()
+                    self._updates_since_settings = 0
+                else:
+                    self._updates_since_settings += 1
             except UNREACHABLE_ERRORS as err:
                 if self.available:
                     self.logger.info("Receiver is not reachable: %s", err)

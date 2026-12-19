@@ -619,7 +619,7 @@ class DenonZonePlayer(PlayerProtocol):
         # the receiver needs a moment for tone control and Audyssey; read them back
         if not self.receiver.telnet_connected:
             with contextlib.suppress(*UNREACHABLE_ERRORS, DenonAvrError):
-                await self.receiver.avr.async_update_tonecontrol()
+                await self.receiver.async_update(settings=True)
             self.refresh()
 
     # --- playback: the main zone plays over AirPlay/DLNA, a second zone over the renderer ---
@@ -1062,7 +1062,7 @@ class DenonZonePlayer(PlayerProtocol):
         if not self.receiver.telnet_connected:
             # without telnet nothing tells us the new state: read it back right away
             with contextlib.suppress(*UNREACHABLE_ERRORS):
-                await self.receiver.async_update()
+                await self.receiver.async_update(settings=False)
 
     def _playback_input(self) -> str | None:
         """Return the input the user picked for playback from Music Assistant, if any."""

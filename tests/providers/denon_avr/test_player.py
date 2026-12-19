@@ -1078,3 +1078,15 @@ async def test_the_dlna_player_seeing_zone_2s_stream_leaves_the_receiver_idle(
     assert player.playback_state == PlaybackState.IDLE
     assert zone_player.playback_state == PlaybackState.PLAYING
     assert not main.has_music()
+
+
+async def test_sound_settings_are_read_on_every_sixth_update() -> None:
+    """Tone control and Audyssey are slow to read: zones every time, settings now and then."""
+    receiver, fakes = _receiver(ZONE_2)
+    for _ in range(12):
+        await receiver.async_update()
+    assert fakes[ZONE_2].async_update.await_count == 12
+    assert fakes[ZONE_MAIN].async_update_tonecontrol.await_count == 2
+
+    await receiver.async_update(settings=True)
+    assert fakes[ZONE_MAIN].async_update_tonecontrol.await_count == 3
