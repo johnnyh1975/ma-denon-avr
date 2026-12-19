@@ -882,3 +882,51 @@ async def test_taking_the_receiver_out_hands_the_music_to_zone_2(scenario: Scena
     assert zone_player.synced_to is None
     assert zone_player.playback_state == PlaybackState.PLAYING
     fakes[ZONE_MAIN].async_power_off.assert_awaited()
+
+
+async def test_the_main_zone_joins_the_music_of_zone_2(scenario: Scenario) -> None:
+    """Grouping the receiver's player with a playing zone 2: the main zone hears zone 2's music."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    player = _player(main)
+    zone_player = _player(extra[ZONE_2])
+    await scenario.play(zone_player.player_id)
+    assert zone_player.playback_state == PlaybackState.PLAYING
+    assert player.player_id in zone_player.can_group_with
+
+    await scenario.mass.players.cmd_group(player.player_id, zone_player.player_id)
+    await scenario.idle()
+
+    # the main zone went to the network, zone 2 kept its stream
+    assert fakes[ZONE_MAIN].power == "ON"
+    assert fakes[ZONE_MAIN].input_func.lower() in {"heos music", "net", "online music"}
+    assert renderer.async_set_transport_uri.await_count == 1
+    assert player.synced_to == zone_player.player_id
+    assert zone_player.playback_state == PlaybackState.PLAYING
+    assert player.playback_state == PlaybackState.PLAYING
+    assert player.current_media is not None
+    assert zone_player.current_media is not None
+    assert player.current_media.uri == zone_player.current_media.uri
+
+
+async def test_a_main_zone_switched_to_the_network_hears_zone_2(scenario: Scenario) -> None:
+    """The main zone put on the network by hand while zone 2 plays shows as synced to it."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    player = _player(main)
+    zone_player = _player(extra[ZONE_2])
+    await scenario.play(zone_player.player_id)
+
+    fakes[ZONE_MAIN].power = "ON"
+    fakes[ZONE_MAIN].input_func = "HEOS Music"
+    main.refresh()
+    extra[ZONE_2].refresh()
+    await scenario.idle()
+
+    assert player.synced_to == zone_player.player_id

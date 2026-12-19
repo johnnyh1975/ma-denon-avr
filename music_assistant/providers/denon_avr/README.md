@@ -67,7 +67,11 @@ and to its network input. Ungrouping switches it off a moment later, but only wh
 plays the network. Taking the receiver's player itself out of the group hands the music to the
 zone (Music Assistant moves the queue): the zone plays on over the renderer and the main zone goes
 off if it played the network. A zone's own playback switches off the other zones on the network,
-as they would hear its stream too.
+as they would hear its stream too, unless they are grouped with it.
+
+It works the other way round as well: while Zone 2 plays its own music, grouping the receiver's
+player with Zone 2 (or switching the main zone to its network input by hand) lets the main zone
+hear Zone 2's music, and the receiver's player shows as synced to Zone 2.
 The zones chosen in "Music plays in" are part of the receiver's player itself and are not shown as
 synced.
 

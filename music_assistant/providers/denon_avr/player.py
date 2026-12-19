@@ -200,19 +200,19 @@ class DenonZonePlayer(PlayerProtocol):
             PlayerFeature.VOLUME_MUTE,
             PlayerFeature.SELECT_SOURCE,
         }
+        if len(receiver.zones) > 1:
+            # the other zones of the receiver join the music this zone plays
+            features.add(PlayerFeature.SET_MEMBERS)
         if is_main:
             features |= {PlayerFeature.SELECT_SOUND_MODE, PlayerFeature.OPTIONS}
-            if len(receiver.zones) > 1:
-                # the second zones join the music of the receiver's player
-                features.add(PlayerFeature.SET_MEMBERS)
         else:
             # a second zone plays the receiver's network stream itself, see renderer.py
             features |= {PlayerFeature.PLAY_MEDIA, PlayerFeature.PAUSE}
         self._attr_supported_features = features
         self._streaming = False
-        # the zones last shown synced to the receiver's player
+        # the zones last shown synced to this player
         self._shown_members: list[str] = []
-        # the zones grouped with the receiver's player in Music Assistant
+        # the zones grouped with this player in Music Assistant
         self._grouped: set[str] = set()
         # the zones taken out of the group in Music Assistant, while still on the network
         self._released: set[str] = set()
@@ -257,25 +257,25 @@ class DenonZonePlayer(PlayerProtocol):
     @property
     def group_members(self) -> list[str]:
         """
-        Return the second zones that hear the music of the receiver's player.
+        Return the other zones that hear the music this zone plays.
 
-        The receiver has one network stream. A second zone switched to a network input
-        while the receiver's player plays hears that music: Music Assistant shows it
-        synced to the receiver's player, and play, pause and next on it go to the
-        receiver's queue. The zones chosen in "Music plays in" are part of the player
-        itself and are not listed.
+        The receiver has one network stream. A zone on a network input while another zone
+        plays music from Music Assistant hears that music: Music Assistant shows it synced
+        to the player of the zone with the music, and play, pause and next on it go to
+        that player's queue. The receiver's player plays over AirPlay; a second zone plays
+        its own music over the renderer, and then the main zone can hear it too. The zones
+        chosen in "Music plays in" are part of the receiver's player itself and are not
+        listed.
         """
-        if self.zone != ZONE_MAIN:
+        has_music = self.has_music()
+        if not has_music and not self._grouped:
             return []
-        has_music = self._has_music()
-        # the zones the music plays in are part of this player: it switches them, and
-        # sets their volume and mute
-        own_zones = self._music_zones()
+        own_zones = self._music_zones() if self.zone == ZONE_MAIN else [self.zone]
         members = [
             protocol.protocol_id
             for zone, protocol in self.receiver.protocols.items()
             if zone not in own_zones
-            and protocol.plays_along()
+            and protocol.hears_network()
             and zone not in self._released
             and (has_music or zone in self._grouped)
         ]
@@ -283,13 +283,11 @@ class DenonZonePlayer(PlayerProtocol):
 
     @property
     def can_group_with(self) -> set[str]:
-        """Return the second zones of the receiver: they can hear its network stream."""
-        if self.zone != ZONE_MAIN:
-            return set()
+        """Return the other zones of the receiver: they can hear its network stream."""
         return {
             protocol.protocol_id
             for zone, protocol in self.receiver.protocols.items()
-            if zone != ZONE_MAIN
+            if zone != self.zone
         }
 
     async def set_members(
@@ -298,13 +296,13 @@ class DenonZonePlayer(PlayerProtocol):
         player_ids_to_remove: list[str] | None = None,
     ) -> None:
         """
-        Let second zones hear the music of the receiver's player, or no longer.
+        Let other zones of the receiver hear the music this zone plays, or no longer.
 
         A zone that joins is switched on and to its network input. One that leaves is no
         longer shown synced at once, and switched off a moment later, but only while it
-        still plays the network and has no music of its own: when the receiver's player
-        itself leaves the group, Music Assistant hands its music to the zone, which then
-        plays it, and a film never ends.
+        still plays the network and has no music of its own: when this player itself
+        leaves the group, Music Assistant hands its music to the zone, which then plays
+        it, and a film never ends.
 
         :param player_ids_to_add: Protocol ids of the zones to join.
         :param player_ids_to_remove: Protocol ids of the zones to leave.
@@ -312,7 +310,7 @@ class DenonZonePlayer(PlayerProtocol):
         by_id = {
             protocol.protocol_id: (zone, protocol)
             for zone, protocol in self.receiver.protocols.items()
-            if zone != ZONE_MAIN
+            if zone != self.zone
         }
         for protocol_id in player_ids_to_remove or []:
             if found := by_id.get(protocol_id):
@@ -328,6 +326,8 @@ class DenonZonePlayer(PlayerProtocol):
         for protocol_id in player_ids_to_add or []:
             if found := by_id.get(protocol_id):
                 zone, protocol = found
+                for other in self.receiver.protocols.values():
+                    other._grouped.discard(zone)
                 self._grouped.add(zone)
                 self._released.discard(zone)
                 self.mass.cancel_timer(f"{self.protocol_id}_release_{zone}")
@@ -647,12 +647,11 @@ class DenonZonePlayer(PlayerProtocol):
         """Publish the state the receiver had when it was found."""
         await super().on_attach(player)
         self.refresh()
-        if self.zone == ZONE_MAIN:
-            # the zones that hear the music follow the playback of the receiver's player
-            self._remove_player_listener()
-            self._remove_player_listener = self.mass.subscribe(
-                self._on_player_updated, EventType.PLAYER_UPDATED, player.player_id
-            )
+        # the zones that hear the music follow the playback of this player
+        self._remove_player_listener()
+        self._remove_player_listener = self.mass.subscribe(
+            self._on_player_updated, EventType.PLAYER_UPDATED, player.player_id
+        )
         if self.zone == ZONE_MAIN and not self.get_config_value(CONF_OUTPUTS_TAKEN_OVER, False):
             self.mass.call_later(
                 TAKE_OVER_DELAY,
@@ -666,21 +665,21 @@ class DenonZonePlayer(PlayerProtocol):
         self._remove_player_listener()
         await super().on_remove()
 
-    @property
-    def streaming(self) -> bool:
-        """Return whether this second zone plays music of its own over the renderer."""
-        return self._streaming
-
-    def plays_along(self) -> bool:
-        """Return whether this second zone hears the music of the receiver's player."""
-        return not self._streaming and _plays_network(self.avr)
+    def hears_network(self) -> bool:
+        """Return whether this zone is on the network without music of its own."""
+        return _plays_network(self.avr) and not self.has_music()
 
     async def join_network(self) -> None:
-        """Switch this second zone on and to its network input, to hear the receiver's music."""
+        """Switch this zone on and to its network input, to hear the music of another zone."""
         if self.avr.power != "ON":
             await self._command("power on", self.avr.async_power_on())
         if not _plays_network(self.avr):
-            stream_input = self._zone_stream_input()
+            if self.zone == ZONE_MAIN:
+                stream_input = self._playback_input() or _network_input(self.avr)
+                if not stream_input:
+                    raise PlayerCommandFailed(f"{self.display_name} lists no network input")
+            else:
+                stream_input = self._zone_stream_input()
             await self._command(
                 f"select {stream_input}", self.avr.async_set_input_func(stream_input)
             )
@@ -695,20 +694,38 @@ class DenonZonePlayer(PlayerProtocol):
         self._attr_current_media = None
         self.update_state()
 
+    def has_music(self) -> bool:
+        """
+        Return whether this zone plays or holds music from Music Assistant.
+
+        The receiver's player over its audio protocol, a second zone over the renderer.
+        """
+        if self.zone != ZONE_MAIN:
+            return self._streaming and self._attr_playback_state in (
+                PlaybackState.PLAYING,
+                PlaybackState.PAUSED,
+            )
+        player = self.player
+        return (
+            player is not None
+            and player.active_output_protocol is not None
+            and player.playback_state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
+        )
+
     def _on_player_updated(self, event: MassEvent) -> None:
         """
-        Show the zones that hear the music as synced once the receiver's player plays.
+        Show the zones that hear the music as synced once this player plays.
 
-        :param event: The update of the receiver's player.
+        :param event: The update of this player.
         """
         members = self.group_members
         if members == self._shown_members:
             return
         self._shown_members = members
-        # the receiver's player first: a zone reads its sync leader from it
+        # this player first: a zone reads its sync leader from it
         self.update_state()
-        for zone, protocol in self.receiver.protocols.items():
-            if zone != ZONE_MAIN and protocol.player is not None:
+        for protocol in self.receiver.protocols.values():
+            if protocol is not self and protocol.player is not None:
                 protocol.update_state()
 
     def _on_receiver_changed(self) -> None:
@@ -750,17 +767,17 @@ class DenonZonePlayer(PlayerProtocol):
             ]
             self._attr_active_sound_mode = avr.sound_mode
             self._attr_options = self._build_options()
-            # a zone switched to another input or off no longer hears the music
-            self._released = {
-                zone
-                for zone in self._released
-                if zone in self.receiver.protocols and self.receiver.protocols[zone].plays_along()
-            }
-            self._grouped = {
-                zone
-                for zone in self._grouped
-                if zone in self.receiver.protocols and self.receiver.protocols[zone].plays_along()
-            }
+        # a zone switched to another input or off no longer hears the music
+        self._released = {
+            zone
+            for zone in self._released
+            if zone in self.receiver.protocols and self.receiver.protocols[zone].hears_network()
+        }
+        self._grouped = {
+            zone
+            for zone in self._grouped
+            if zone in self.receiver.protocols and self.receiver.protocols[zone].hears_network()
+        }
 
     def _build_options(self) -> list[PlayerOption]:
         """Return the sound settings the receiver reported, as player options."""
@@ -1004,15 +1021,6 @@ class DenonZonePlayer(PlayerProtocol):
             self._attr_elapsed_time_last_updated = time.time()
         self.update_state()
 
-    def _has_music(self) -> bool:
-        """Return whether the receiver's player plays or holds music from Music Assistant."""
-        player = self.player
-        return (
-            player is not None
-            and player.active_output_protocol is not None
-            and player.playback_state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
-        )
-
     async def _switch_off_released(self, zone: str) -> None:
         """
         Switch off a zone taken out of the group, unless it plays music of its own now.
@@ -1020,7 +1028,7 @@ class DenonZonePlayer(PlayerProtocol):
         :param zone: The zone that left the group.
         """
         protocol = self.receiver.protocols.get(zone)
-        if zone not in self._released or protocol is None or protocol.streaming:
+        if zone not in self._released or protocol is None or protocol.has_music():
             return
         await self._music_off(zone)
         self.refresh()
@@ -1028,7 +1036,7 @@ class DenonZonePlayer(PlayerProtocol):
     async def _stop_receiver_music(self) -> None:
         """Stop the music of the receiver's player: this zone takes the network stream."""
         main = self.receiver.protocols.get(ZONE_MAIN)
-        if main is None or main.player is None or not main._has_music():
+        if main is None or main.player is None or not main.has_music():
             return
         self.logger.debug(
             "%s takes the network stream from %s", self.display_name, main.display_name
@@ -1046,7 +1054,7 @@ class DenonZonePlayer(PlayerProtocol):
         if main is None:
             return
         for zone in self.receiver.zones:
-            if zone != self.zone:
+            if zone != self.zone and zone not in self._grouped:
                 await main._music_off(zone)
 
     def _zone_stream_input_or_none(self) -> str | None:
