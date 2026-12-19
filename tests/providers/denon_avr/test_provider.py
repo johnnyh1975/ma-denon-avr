@@ -121,7 +121,7 @@ async def test_a_receiver_at_a_new_address_replaces_the_old_connection() -> None
         mass.players.get_protocol = MagicMock(return_value=protocol)
         old = provider._receivers["192.168.1.60"]
 
-        provider.config.get_value = lambda key, default=None: {
+        provider.config.get_value = lambda key, default=None: {  # type: ignore[method-assign,assignment,return-value]
             CONF_SSDP_DISCOVERY: False,
             CONF_MANUAL_IPS: ["192.168.1.61"],
             CONF_EXTRA_ZONES: [],

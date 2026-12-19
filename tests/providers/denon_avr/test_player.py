@@ -132,6 +132,16 @@ def _fake_zone(**state: Any) -> SimpleNamespace:
     return zone
 
 
+def _synced_to(player: Player) -> str | None:
+    """Return whom a player is synced to, read anew (no narrowing between assertions)."""
+    return player.synced_to
+
+
+def _playback(player: Player) -> PlaybackState:
+    """Return the playback state of a player, read anew (no narrowing between assertions)."""
+    return player.playback_state
+
+
 def _receiver(*zones: str) -> tuple[DenonReceiver, dict[str, SimpleNamespace]]:
     """Return a receiver whose denonavr objects are stand-ins, with the given extra zones."""
     receiver = DenonReceiver(AVR_IP, logging.getLogger("test_denon_avr"))
@@ -519,16 +529,16 @@ async def test_a_zone_switched_to_the_network_is_synced(scenario: Scenario) -> N
     zone_player = _player(extra[ZONE_2])
 
     await scenario.play(player.player_id)
-    assert player.playback_state == PlaybackState.PLAYING
-    assert zone_player.synced_to is None
+    assert _playback(player) == PlaybackState.PLAYING
+    assert _synced_to(zone_player) is None
 
     fakes[ZONE_2].power = "ON"
     fakes[ZONE_2].input_func = "HEOS Music"
     extra[ZONE_2].refresh()
     await scenario.idle()
-    assert zone_player.synced_to == player.player_id
+    assert _synced_to(zone_player) == player.player_id
     assert zone_player.player_id in player.group_members
-    assert zone_player.playback_state == PlaybackState.PLAYING
+    assert _playback(zone_player) == PlaybackState.PLAYING
     assert zone_player.current_media is not None
     assert player.current_media is not None
     assert zone_player.current_media.uri == player.current_media.uri
@@ -536,15 +546,15 @@ async def test_a_zone_switched_to_the_network_is_synced(scenario: Scenario) -> N
     # pause on the zone's player pauses the music it hears
     await scenario.mass.players.cmd_pause(zone_player.player_id)
     await scenario.idle()
-    assert player.playback_state == PlaybackState.PAUSED
+    assert _playback(player) == PlaybackState.PAUSED
 
     # back on a physical input, the zone no longer hears the music
     fakes[ZONE_2].input_func = "Phono"
     extra[ZONE_2].refresh()
     main.refresh()
     await scenario.idle()
-    assert zone_player.synced_to is None
-    assert zone_player.playback_state == PlaybackState.IDLE
+    assert _synced_to(zone_player) is None
+    assert _playback(zone_player) == PlaybackState.IDLE
 
 
 async def test_grouping_a_zone_switches_it_to_the_music(scenario: Scenario) -> None:
@@ -559,7 +569,7 @@ async def test_grouping_a_zone_switches_it_to_the_music(scenario: Scenario) -> N
     await scenario.idle()
     fakes[ZONE_2].async_power_on.assert_awaited()
     assert fakes[ZONE_2].input_func == "HEOS Music"
-    assert zone_player.synced_to == player.player_id
+    assert _synced_to(zone_player) == player.player_id
     fakes[ZONE_MAIN].async_set_input_func.assert_not_awaited()
 
     await scenario.mass.players.cmd_ungroup(zone_player.player_id)
@@ -567,7 +577,7 @@ async def test_grouping_a_zone_switches_it_to_the_music(scenario: Scenario) -> N
     await scenario.advance(20)
     await scenario.idle()
     fakes[ZONE_2].async_power_off.assert_awaited()
-    assert zone_player.synced_to is None
+    assert _synced_to(zone_player) is None
     fakes[ZONE_MAIN].async_power_off.assert_not_awaited()
 
 
@@ -829,15 +839,15 @@ async def test_the_receivers_player_takes_the_stream_of_zone_2(scenario: Scenari
     player = _player(main)
     zone_player = _player(extra[ZONE_2])
     await scenario.play(zone_player.player_id)
-    assert zone_player.playback_state == PlaybackState.PLAYING
+    assert _playback(zone_player) == PlaybackState.PLAYING
 
     await scenario.play(player.player_id)
     await scenario.advance(30)
     await scenario.idle()
 
-    assert player.playback_state == PlaybackState.PLAYING
+    assert _playback(player) == PlaybackState.PLAYING
     # zone 2 stays on the network and now hears the receiver's music
-    assert zone_player.synced_to == player.player_id
+    assert _synced_to(zone_player) == player.player_id
     assert renderer.async_set_transport_uri.await_count == 1
     # zone 2's own queue ended with its stream, so it is not restarted as a lost stream
     renderer.async_stop.assert_awaited()
@@ -856,14 +866,14 @@ async def test_zone_2_takes_the_stream_of_the_receivers_player(scenario: Scenari
     player = _player(main)
     zone_player = _player(extra[ZONE_2])
     await scenario.play(player.player_id)
-    assert player.playback_state == PlaybackState.PLAYING
+    assert _playback(player) == PlaybackState.PLAYING
 
     await scenario.play(zone_player.player_id)
     await scenario.idle()
 
-    assert player.playback_state != PlaybackState.PLAYING
-    assert zone_player.playback_state == PlaybackState.PLAYING
-    assert zone_player.synced_to is None
+    assert _playback(player) != PlaybackState.PLAYING
+    assert _playback(zone_player) == PlaybackState.PLAYING
+    assert _synced_to(zone_player) is None
     renderer.async_play.assert_awaited()
 
 
@@ -880,7 +890,7 @@ async def test_taking_the_receiver_out_hands_the_music_to_zone_2(scenario: Scena
     fakes[ZONE_MAIN].input_func = "AirPlay"
     await scenario.mass.players.cmd_group(zone_player.player_id, player.player_id)
     await scenario.idle()
-    assert zone_player.synced_to == player.player_id
+    assert _synced_to(zone_player) == player.player_id
 
     await scenario.mass.players.cmd_ungroup(player.player_id)
     await scenario.advance(20)
@@ -889,8 +899,8 @@ async def test_taking_the_receiver_out_hands_the_music_to_zone_2(scenario: Scena
     fakes[ZONE_2].async_power_off.assert_not_awaited()
     assert fakes[ZONE_2].power == "ON"
     renderer.async_play.assert_awaited()
-    assert zone_player.synced_to is None
-    assert zone_player.playback_state == PlaybackState.PLAYING
+    assert _synced_to(zone_player) is None
+    assert _playback(zone_player) == PlaybackState.PLAYING
     fakes[ZONE_MAIN].async_power_off.assert_awaited()
 
 
@@ -904,7 +914,7 @@ async def test_the_main_zone_joins_the_music_of_zone_2(scenario: Scenario) -> No
     player = _player(main)
     zone_player = _player(extra[ZONE_2])
     await scenario.play(zone_player.player_id)
-    assert zone_player.playback_state == PlaybackState.PLAYING
+    assert _playback(zone_player) == PlaybackState.PLAYING
     assert player.player_id in zone_player.can_group_with
 
     await scenario.mass.players.cmd_group(player.player_id, zone_player.player_id)
@@ -914,9 +924,9 @@ async def test_the_main_zone_joins_the_music_of_zone_2(scenario: Scenario) -> No
     assert fakes[ZONE_MAIN].power == "ON"
     assert fakes[ZONE_MAIN].input_func.lower() in {"heos music", "net", "online music"}
     assert renderer.async_set_transport_uri.await_count == 1
-    assert player.synced_to == zone_player.player_id
-    assert zone_player.playback_state == PlaybackState.PLAYING
-    assert player.playback_state == PlaybackState.PLAYING
+    assert _synced_to(player) == zone_player.player_id
+    assert _playback(zone_player) == PlaybackState.PLAYING
+    assert _playback(player) == PlaybackState.PLAYING
     assert player.current_media is not None
     assert zone_player.current_media is not None
     assert player.current_media.uri == zone_player.current_media.uri
@@ -939,7 +949,7 @@ async def test_a_main_zone_switched_to_the_network_hears_zone_2(scenario: Scenar
     extra[ZONE_2].refresh()
     await scenario.idle()
 
-    assert player.synced_to == zone_player.player_id
+    assert _synced_to(player) == zone_player.player_id
 
 
 async def test_switching_the_main_zone_on_joins_the_music_of_zone_2(scenario: Scenario) -> None:
@@ -961,16 +971,16 @@ async def test_switching_the_main_zone_on_joins_the_music_of_zone_2(scenario: Sc
     await scenario.idle()
 
     assert fakes[ZONE_MAIN].power == "ON"
-    assert player.synced_to == zone_player.player_id
+    assert _synced_to(player) == zone_player.player_id
     assert renderer.async_set_transport_uri.await_count == 1
-    assert zone_player.playback_state == PlaybackState.PLAYING
+    assert _playback(zone_player) == PlaybackState.PLAYING
 
     # play on the receiver's player goes to the zone with the music
     await scenario.mass.players.cmd_play(player.player_id)
     await scenario.idle()
     assert renderer.async_set_transport_uri.await_count == 1
-    assert zone_player.playback_state == PlaybackState.PLAYING
-    assert player.synced_to == zone_player.player_id
+    assert _playback(zone_player) == PlaybackState.PLAYING
+    assert _synced_to(player) == zone_player.player_id
 
 
 async def test_a_zone_on_source_hears_the_music_of_the_main_zone(scenario: Scenario) -> None:
@@ -985,13 +995,13 @@ async def test_a_zone_on_source_hears_the_music_of_the_main_zone(scenario: Scena
     fakes[ZONE_2].input_func = "SOURCE"
     extra[ZONE_2].refresh()
     await scenario.idle()
-    assert zone_player.synced_to == player.player_id
+    assert _synced_to(zone_player) == player.player_id
 
     # the main zone back on the TV: zone 2 hears the TV, not the music
     fakes[ZONE_MAIN].input_func = "TV Audio"
     main.refresh()
     await scenario.idle()
-    assert zone_player.synced_to is None
+    assert _synced_to(zone_player) is None
 
 
 async def test_a_zone_pauses_by_stopping_its_stream(scenario: Scenario) -> None:
@@ -1045,7 +1055,7 @@ async def test_a_zone_set_to_leave_goes_off_when_the_receiver_takes_over(
     await scenario.idle()
 
     fakes[ZONE_2].async_power_off.assert_awaited()
-    assert zone_player.synced_to is None
+    assert _synced_to(zone_player) is None
 
 
 async def test_the_dlna_player_seeing_zone_2s_stream_leaves_the_receiver_idle(
@@ -1075,8 +1085,8 @@ async def test_the_dlna_player_seeing_zone_2s_stream_leaves_the_receiver_idle(
     )
     await scenario.idle()
 
-    assert player.playback_state == PlaybackState.IDLE
-    assert zone_player.playback_state == PlaybackState.PLAYING
+    assert _playback(player) == PlaybackState.IDLE
+    assert _playback(zone_player) == PlaybackState.PLAYING
     assert not main.has_music()
 
 
