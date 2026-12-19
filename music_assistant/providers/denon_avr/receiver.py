@@ -24,6 +24,7 @@ from .constants import EXTRA_ZONES, ZONE_MAIN
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from .player import DenonZonePlayer
     from .renderer import ReceiverRenderer
 
 # the errors that mean the receiver can not be reached right now
@@ -66,6 +67,9 @@ class DenonReceiver:
         self.available = False
         # the media renderer, the audio path of the second zones; set by the provider
         self.renderer: ReceiverRenderer | None = None
+        # the player protocol of each zone: a second zone may play along with the main
+        # zone's music, and the receiver has one network stream for all of them
+        self.protocols: dict[str, DenonZonePlayer] = {}
         self._listeners: dict[str, list[ZoneListener]] = {}
         self._update_lock = asyncio.Lock()
         self._telnet_task: asyncio.Task[None] | None = None

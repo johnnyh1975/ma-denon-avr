@@ -49,10 +49,23 @@ alike:
   it if they still play the network.
 
 A zone's own player can also play by itself: it switches the zone on and to its network input and
-sends the stream to the receiver's UPnP media renderer (`renderer.py`, found by a unicast SSDP
-search). As there is one stream, it ends whatever else the receiver played from the network.
-*Assumed, to be checked on a receiver*: that AirPlay and the renderer play in Zone 2 on its network
-input without switching the main zone.
+sends the stream to the receiver's UPnP media renderer (`renderer.py`, found through the DLNA
+provider or an SSDP search). Tested on an AVR-X2600H: Zone 2 plays alone, the main zone stays on
+the TV.
+
+As there is one stream, the last start wins, and the provider tells Music Assistant so:
+
+- Music on the receiver's player ends the stream of a zone that played its own; that zone's queue
+  ends instead of being restarted as a lost stream.
+- Music on a zone's own player stops the receiver's player first.
+
+A second zone that hears the receiver's music (switched to its network input by hand, on the
+receiver or in another app) shows in Music Assistant as **synced** to the receiver's player: the
+same music, and play, pause and next go to the receiver's queue. Grouping the zone with the
+receiver's player in Music Assistant does the same from the other side: the zone is switched on
+and to its network input. Ungrouping switches it off, but only while it still plays the network.
+The zones chosen in "Music plays in" are part of the receiver's player itself and are not shown as
+synced.
 
 ## HEOS
 
