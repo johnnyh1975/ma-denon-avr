@@ -1,0 +1,94 @@
+{
+  "config_entries": {
+    "ssdp_discovery": {
+      "label": "Find receivers on the network",
+      "description": "Look for Denon and Marantz receivers on the local network (SSDP)."
+    },
+    "manual_discovery_ip_addresses": {
+      "label": "Receivers by IP address",
+      "description": "IP addresses of receivers that are not found on their own, for example in another subnet. One per line."
+    },
+    "extra_zones": {
+      "label": "Additional zones",
+      "description": "Zone 2 and Zone 3 become players of their own that you can switch on, set the volume of and select an input for. The receiver streams from the network to the main zone only, so these zones can not play from Music Assistant themselves.",
+      "options": {
+        "Zone2": "Zone 2",
+        "Zone3": "Zone 3"
+      }
+    },
+    "use_telnet": {
+      "label": "Instant updates over telnet",
+      "description": "Most receivers accept only one telnet connection at a time. Turn this on only if no other controller (such as Home Assistant) uses telnet with this receiver. Without it, Music Assistant reads the receiver every 10 seconds."
+    },
+    "playback_input": {
+      "label": "Input to select when Music Assistant starts playback",
+      "description": "The receiver switches to AirPlay or the network input by itself when a stream arrives. Pick an input here only if your receiver does not.",
+      "options": {
+        "__auto__": "Automatic (the receiver switches)"
+      }
+    },
+    "take_over_outputs": {
+      "label": "Move AirPlay and DLNA of this receiver here",
+      "description": "If the receiver's AirPlay or DLNA output sits on another player (for example its HEOS player), move it to this player. The other player stays and keeps playing over HEOS."
+    }
+  },
+  "player_options": {
+    "tone_control": {
+      "name": "Tone control"
+    },
+    "dynamic_eq": {
+      "name": "Dynamic EQ"
+    },
+    "dynamic_volume": {
+      "name": "Dynamic Volume",
+      "options": {
+        "off": "Off",
+        "light": "Light",
+        "medium": "Medium",
+        "heavy": "Heavy"
+      }
+    },
+    "reference_level_offset": {
+      "name": "Reference level offset",
+      "options": {
+        "0_db": "0 dB",
+        "plus_5_db": "+5 dB",
+        "plus_10_db": "+10 dB",
+        "plus_15_db": "+15 dB"
+      }
+    },
+    "multi_eq": {
+      "name": "MultEQ",
+      "options": {
+        "off": "Off",
+        "flat": "Flat",
+        "l_r_bypass": "L/R Bypass",
+        "reference": "Reference"
+      }
+    },
+    "dimmer": {
+      "name": "Display dimmer",
+      "options": {
+        "off": "Off",
+        "dark": "Dark",
+        "dim": "Dim",
+        "bright": "Bright"
+      }
+    },
+    "eco_mode": {
+      "name": "ECO mode",
+      "options": {
+        "off": "Off",
+        "on": "On",
+        "auto": "Auto"
+      }
+    }
+  },
+  "manifest": {
+    "description": "Control Denon and Marantz AV receivers: power, volume, input, sound mode and sound settings, next to AirPlay playback."
+  },
+  "config_actions": {
+    "outputs_taken_over": "Moved {0} output(s) of the receiver to this player.",
+    "no_outputs_to_take_over": "No AirPlay or DLNA output of this receiver is on another player."
+  }
+}

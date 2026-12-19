@@ -1,0 +1,12 @@
+{
+  "type": "player",
+  "domain": "denon_avr",
+  "stage": "beta",
+  "name": "Denon & Marantz AVR",
+  "description": "Control Denon and Marantz AV receivers: power, volume, input, sound mode and sound settings, next to AirPlay playback.",
+  "codeowners": ["@johnnyh1975"],
+  "credits": ["[denonavr](https://github.com/ol-iver/denonavr)"],
+  "requirements": ["denonavr==1.3.3"],
+  "documentation": "https://music-assistant.io/player-support/denon-avr/",
+  "multi_instance": false
+}

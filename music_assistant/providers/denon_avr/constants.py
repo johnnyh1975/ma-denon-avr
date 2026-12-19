@@ -1,0 +1,79 @@
+"""Constants for the Denon & Marantz AVR provider."""
+
+from __future__ import annotations
+
+from typing import Final
+
+DOMAIN: Final = "denon_avr"
+
+# provider config
+CONF_MANUAL_IPS: Final = "manual_discovery_ip_addresses"
+CONF_SSDP_DISCOVERY: Final = "ssdp_discovery"
+CONF_USE_TELNET: Final = "use_telnet"
+CONF_EXTRA_ZONES: Final = "extra_zones"
+
+# player config
+CONF_PLAYBACK_INPUT: Final = "playback_input"
+PLAYBACK_INPUT_AUTO: Final = "__auto__"
+ACTION_TAKE_OVER_OUTPUTS: Final = "take_over_outputs"
+# stored on the protocol once the outputs were taken over by themselves, so that a user who
+# moves them back later is not overruled
+CONF_OUTPUTS_TAKEN_OVER: Final = "outputs_taken_over"
+# the wait after the attach before outputs on another player are looked for: discovery of
+# AirPlay and DLNA runs on its own schedule
+TAKE_OVER_DELAY: Final = 20
+
+# zone names as the denonavr library spells them
+ZONE_MAIN: Final = "Main"
+ZONE_2: Final = "Zone2"
+ZONE_3: Final = "Zone3"
+EXTRA_ZONES: Final = (ZONE_2, ZONE_3)
+
+# the zone as Music Assistant matches it: the main zone is where AirPlay and DLNA play
+ZONE_IDENTIFIERS: Final = {ZONE_2: "zone2", ZONE_3: "zone3"}
+
+# Denon's volume scale: 0..98 on the display is -80 dB..+18 dB, 80 is 0 dB
+VOLUME_OFFSET_DB: Final = 80.0
+VOLUME_MAX_LEVEL: Final = 98
+
+# HTTP poll interval while telnet does not push changes, and with telnet as a safety net
+POLL_INTERVAL: Final = 10
+POLL_INTERVAL_TELNET: Final = 60
+# how often receivers that could not be reached are tried again
+REDISCOVERY_INTERVAL: Final = 300
+
+# inputs over which a stream arrives from the network: Music Assistant's own audio paths
+# (AirPlay, DLNA, Sendspin via AirPlay) land on one of these, so they are no foreign source
+NETWORK_INPUTS: Final = frozenset(
+    {
+        "airplay",
+        "bluetooth",
+        "heos music",
+        "internet radio",
+        "media server",
+        "net",
+        "network",
+        "online music",
+        "server",
+        "usb/ipod",
+        "usb",
+        "ipod/usb",
+        "spotify",
+        "spotifyconnect",
+    }
+)
+
+# player option keys
+OPT_TONE_CONTROL: Final = "tone_control"
+OPT_BASS: Final = "bass"
+OPT_TREBLE: Final = "treble"
+OPT_DYNAMIC_EQ: Final = "dynamic_eq"
+OPT_DYNAMIC_VOLUME: Final = "dynamic_volume"
+OPT_REFERENCE_LEVEL: Final = "reference_level_offset"
+OPT_MULTI_EQ: Final = "multi_eq"
+OPT_DIMMER: Final = "dimmer"
+OPT_SLEEP: Final = "sleep"
+OPT_ECO_MODE: Final = "eco_mode"
+
+# the sleep timer values the receiver offers in its menu, in minutes (0 = off)
+SLEEP_CHOICES: Final = (0, 15, 30, 60, 90)

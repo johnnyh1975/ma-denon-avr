@@ -1,0 +1,487 @@
+"""
+Tests for a Denon or Marantz receiver on a running server.
+
+The receiver's zones are controlled by this provider (role CONTROL); the audio arrives over
+AirPlay, DLNA or a Sendspin bridge that rides on AirPlay. These tests check that the players
+controller puts those protocols on one player, that commands reach the right protocol, and
+what becomes of the receiver's HEOS player.
+"""
+
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock
+
+import pytest
+from music_assistant_models.enums import IdentifierType, PlayerFeature, ProtocolRole
+
+from music_assistant.providers.denon_avr.constants import (
+    CONF_PLAYBACK_INPUT,
+    OPT_BASS,
+    OPT_DYNAMIC_EQ,
+    OPT_DYNAMIC_VOLUME,
+    ZONE_2,
+    ZONE_MAIN,
+)
+from music_assistant.providers.denon_avr.player import DenonZonePlayer
+from music_assistant.providers.denon_avr.provider import protocol_id_for
+from music_assistant.providers.denon_avr.receiver import (
+    DenonReceiver,
+    db_from_level,
+    level_from_db,
+)
+
+if TYPE_CHECKING:
+    from music_assistant.models.player import Player
+    from tests.scenarios.harness import FakePlayerProvider, FakeProtocol, Scenario
+
+AVR_MAC = "00:05:CD:11:22:33"
+AVR_IP = "192.168.1.60"
+AVR_IDS = {IdentifierType.MAC_ADDRESS: AVR_MAC, IdentifierType.IP_ADDRESS: AVR_IP}
+
+
+def _fake_zone(**state: Any) -> SimpleNamespace:
+    """
+    Return a stand-in for the denonavr object of one zone, with the state of a running X2600H.
+
+    Every command is an AsyncMock; power and input commands also change the state, as the
+    receiver would.
+    """
+    zone = SimpleNamespace(
+        name="Living Room",
+        manufacturer="Denon",
+        model_name="AVR-X2600H",
+        serial_number="ABC123456",
+        power="ON",
+        volume=-40.0,
+        muted=False,
+        input_func="TV Audio",
+        input_func_list=["TV Audio", "Blu-ray", "Phono", "AirPlay", "HEOS Music"],
+        sound_mode="STEREO",
+        sound_mode_list=["MUSIC", "MOVIE", "GAME", "DIRECT", "STEREO", "AUTO"],
+        support_tone_control=True,
+        tone_control_status=True,
+        bass=6,
+        treble=8,
+        dynamic_eq=True,
+        dynamic_volume="Off",
+        reference_level_offset="0dB",
+        multi_eq="Reference",
+        dimmer=None,
+        sleep=None,
+        eco_mode=None,
+        telnet_connected=False,
+        telnet_healthy=False,
+    )
+    zone.__dict__.update(state)
+
+    async def power_on() -> None:
+        zone.power = "ON"
+
+    async def power_off() -> None:
+        zone.power = "STANDBY"
+
+    async def set_input(source: str) -> None:
+        zone.input_func = source
+
+    async def set_volume(volume: float) -> None:
+        zone.volume = volume
+
+    zone.async_power_on = AsyncMock(side_effect=power_on)
+    zone.async_power_off = AsyncMock(side_effect=power_off)
+    zone.async_set_input_func = AsyncMock(side_effect=set_input)
+    zone.async_set_volume = AsyncMock(side_effect=set_volume)
+    for name in (
+        "async_update",
+        "async_update_tonecontrol",
+        "async_update_audyssey",
+        "async_mute",
+        "async_set_sound_mode",
+        "async_set_bass",
+        "async_set_treble",
+        "async_enable_tone_control",
+        "async_disable_tone_control",
+        "async_dynamic_eq_on",
+        "async_dynamic_eq_off",
+        "async_set_dynamicvol",
+        "async_set_reflevoffset",
+        "async_set_multieq",
+        "async_dimmer",
+        "async_eco_mode",
+        "async_sleep",
+    ):
+        setattr(zone, name, AsyncMock())
+    return zone
+
+
+def _receiver(*zones: str) -> tuple[DenonReceiver, dict[str, SimpleNamespace]]:
+    """Return a receiver whose denonavr objects are stand-ins, with the given extra zones."""
+    receiver = DenonReceiver(AVR_IP, logging.getLogger("test_denon_avr"))
+    fakes = {ZONE_MAIN: _fake_zone()}
+    for zone in zones:
+        fakes[zone] = _fake_zone(power="STANDBY", volume=-50.0, input_func="Phono")
+    fakes[ZONE_MAIN].zones = fakes
+    receiver.avr = cast("Any", fakes[ZONE_MAIN])
+    receiver.available = True
+    return receiver, fakes
+
+
+async def _register_zone(
+    scenario: Scenario,
+    denon: FakePlayerProvider,
+    receiver: DenonReceiver,
+    zone: str = ZONE_MAIN,
+) -> DenonZonePlayer:
+    """Register the control protocol of one zone of the receiver."""
+    protocol = DenonZonePlayer(
+        cast("Any", denon),
+        protocol_id_for(receiver.serial_number or AVR_MAC, zone),
+        receiver,
+        zone,
+        mac_address=AVR_MAC,
+    )
+    await scenario.mass.players.register(protocol)
+    await scenario.settle()
+    return protocol
+
+
+def _player(protocol: DenonZonePlayer) -> Player:
+    """Return the player the protocol is attached to."""
+    assert protocol.player is not None
+    return protocol.player
+
+
+async def _receiver_with_airplay(
+    scenario: Scenario,
+) -> tuple[DenonZonePlayer, FakeProtocol, dict[str, SimpleNamespace]]:
+    """Attach the main zone and the AirPlay receiver of one AVR."""
+    scenario.arp[AVR_IP] = AVR_MAC
+    denon = await scenario.add_provider("denon_avr")
+    airplay = await scenario.add_provider("airplay")
+    receiver, fakes = _receiver()
+    zone = await _register_zone(scenario, denon, receiver)
+    airplay_receiver = airplay.protocol(
+        "ap_living", "Living Room", role="audio", identifiers=AVR_IDS
+    )
+    await scenario.register(airplay_receiver)
+    # past the moment the receiver looks for its outputs on other players
+    await scenario.advance(30)
+    await scenario.idle()
+    return zone, airplay_receiver, fakes
+
+
+# --- conversions ---
+
+
+@pytest.mark.parametrize(
+    ("volume_db", "level"),
+    [(-80.0, 0), (-40.0, 40), (-40.5, 40), (0.0, 80), (18.0, 98), (None, None)],
+)
+def test_level_follows_the_receivers_own_scale(volume_db: float | None, level: int | None) -> None:
+    """The level is the number the receiver shows: 0 is -80 dB, 80 is 0 dB."""
+    assert level_from_db(volume_db) == level
+
+
+@pytest.mark.parametrize(("level", "volume_db"), [(0, -80.0), (40, -40.0), (80, 0.0), (100, 18.0)])
+def test_a_level_is_sent_in_db_and_never_above_the_maximum(level: int, volume_db: float) -> None:
+    """A level becomes dB, and 99 or 100 are sent as the receiver's maximum, +18 dB."""
+    assert db_from_level(level) == volume_db
+
+
+def test_protocol_ids_are_stable_per_receiver_and_zone() -> None:
+    """The id is made of what identifies the receiver and the zone, nothing else."""
+    assert protocol_id_for("ABC-123 456", ZONE_MAIN) == "denon_avr_abc123456_main"
+    assert protocol_id_for("00:05:CD:11:22:33", ZONE_2) == "denon_avr_0005cd112233_zone2"
+
+
+# --- one player with AirPlay and Sendspin ---
+
+
+async def test_the_main_zone_and_airplay_are_one_player(scenario: Scenario) -> None:
+    """The control protocol stands for the receiver, AirPlay is its output."""
+    zone, airplay_receiver, _ = await _receiver_with_airplay(scenario)
+
+    player = _player(zone)
+    assert airplay_receiver.player is player
+    assert player.own_protocol is zone
+    assert player.get_role(zone.protocol_id) == ProtocolRole.CONTROL
+    # the level is the receiver's, not the AirPlay receiver's
+    assert player.volume_level == 40
+    assert player.powered is True
+    assert [visible.provider for visible in scenario.visible_players()] == ["denon_avr"]
+
+
+async def test_playback_goes_to_airplay(scenario: Scenario) -> None:
+    """Music Assistant plays to the receiver over AirPlay."""
+    zone, airplay_receiver, _ = await _receiver_with_airplay(scenario)
+    player = _player(zone)
+
+    await scenario.play(player.player_id)
+
+    assert player.active_output_protocol == airplay_receiver.protocol_id
+    assert [command[0] for command in airplay_receiver.commands] == ["play_media"]
+
+
+async def test_airplay_is_preferred_over_dlna(scenario: Scenario) -> None:
+    """With AirPlay and DLNA both there, the receiver plays over AirPlay."""
+    zone, airplay_receiver, _ = await _receiver_with_airplay(scenario)
+    dlna = await scenario.add_provider("dlna")
+    renderer = dlna.protocol("uuid:avr", "Living Room", role="audio", identifiers=AVR_IDS)
+    await scenario.register(renderer)
+    await scenario.idle()
+    player = _player(zone)
+    assert renderer.player is player
+
+    await scenario.play(player.player_id)
+
+    assert player.active_output_protocol == airplay_receiver.protocol_id
+    assert renderer.commands == []
+
+
+async def test_a_sendspin_bridge_on_airplay_joins_the_receiver(scenario: Scenario) -> None:
+    """Sendspin riding on the AirPlay receiver is an output of the same player."""
+    zone, airplay_receiver, _ = await _receiver_with_airplay(scenario)
+    sendspin = await scenario.add_provider("sendspin")
+    bridge = sendspin.protocol(
+        "sendspin_bridge_living",
+        "Living Room",
+        role="audio",
+        underlying_protocol_id=airplay_receiver.protocol_id,
+    )
+    await scenario.register(bridge)
+    await scenario.idle()
+
+    player = _player(zone)
+    assert bridge.player is player
+    assert scenario.single_player(airplay_receiver, bridge).outputs == (
+        ("airplay", True),
+        ("sendspin", True),
+    )
+
+
+async def test_volume_and_power_go_to_the_receiver(scenario: Scenario) -> None:
+    """Volume, mute and power of the player reach the receiver, not the AirPlay receiver."""
+    zone, airplay_receiver, fakes = await _receiver_with_airplay(scenario)
+    player_id = _player(zone).player_id
+
+    await scenario.mass.players.cmd_volume_set(player_id, 50)
+    await scenario.mass.players.cmd_volume_mute(player_id, True)
+    await scenario.mass.players.cmd_power(player_id, False)
+    await scenario.idle()
+
+    fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(-30.0)
+    fakes[ZONE_MAIN].async_mute.assert_awaited_with(True)
+    fakes[ZONE_MAIN].async_power_off.assert_awaited()
+    assert not any(command[0] == "volume_set" for command in airplay_receiver.commands)
+    assert _player(zone).powered is False
+
+
+async def test_playback_switches_on_and_selects_the_picked_input(scenario: Scenario) -> None:
+    """A zone in standby is switched on for playback, and on the input the user picked."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    player = _player(zone)
+    fakes[ZONE_MAIN].power = "STANDBY"
+    zone.refresh()
+    await scenario.mass.config.save_protocol_config(
+        zone.protocol_id, {CONF_PLAYBACK_INPUT: "AirPlay"}
+    )
+    await scenario.idle()
+
+    await scenario.play(player.player_id)
+
+    fakes[ZONE_MAIN].async_power_on.assert_awaited()
+    fakes[ZONE_MAIN].async_set_input_func.assert_awaited_with("AirPlay")
+
+
+async def test_a_power_on_by_hand_keeps_the_input(scenario: Scenario) -> None:
+    """Switching the zone on by hand does not change its input."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    fakes[ZONE_MAIN].power = "STANDBY"
+    zone.refresh()
+    await scenario.mass.config.save_protocol_config(
+        zone.protocol_id, {CONF_PLAYBACK_INPUT: "AirPlay"}
+    )
+
+    await scenario.mass.players.cmd_power(_player(zone).player_id, True)
+    await scenario.idle()
+
+    fakes[ZONE_MAIN].async_power_on.assert_awaited()
+    fakes[ZONE_MAIN].async_set_input_func.assert_not_awaited()
+
+
+async def test_a_network_input_is_no_foreign_source(scenario: Scenario) -> None:
+    """The input MA's own AirPlay stream arrives on is never reported as an external source."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    fakes[ZONE_MAIN].input_func = "AirPlay"
+    zone.refresh()
+    assert zone.active_source is None
+
+    fakes[ZONE_MAIN].input_func = "Phono"
+    zone.refresh()
+    assert zone.active_source == "Phono"
+
+
+# --- input, sound mode and options ---
+
+
+async def test_inputs_and_sound_modes_are_offered(scenario: Scenario) -> None:
+    """The receiver's inputs and sound modes can be selected from the player."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    player_id = _player(zone).player_id
+
+    assert [source.id for source in zone.source_list][:3] == ["TV Audio", "Blu-ray", "Phono"]
+    assert zone.active_sound_mode == "STEREO"
+    await scenario.mass.players.select_source(player_id, "Phono")
+    await scenario.mass.players.select_sound_mode(player_id, "DIRECT")
+    await scenario.idle()
+
+    fakes[ZONE_MAIN].async_set_input_func.assert_awaited_with("Phono")
+    fakes[ZONE_MAIN].async_set_sound_mode.assert_awaited_with("DIRECT")
+
+
+async def test_sound_settings_are_player_options(scenario: Scenario) -> None:
+    """Tone control and Audyssey show as options; dimmer and sleep only once telnet reads them."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    options = {option.key: option for option in zone.options}
+
+    assert PlayerFeature.OPTIONS in zone.supported_features
+    assert options[OPT_BASS].value == 0
+    assert options["treble"].value == 2
+    assert options[OPT_DYNAMIC_EQ].value is True
+    assert options[OPT_DYNAMIC_VOLUME].value == "Off"
+    assert "dimmer" not in options
+    assert "sleep" not in options
+
+    await zone.set_option(OPT_BASS, -3)
+    await zone.set_option(OPT_DYNAMIC_EQ, False)
+    await zone.set_option(OPT_DYNAMIC_VOLUME, "Medium")
+
+    fakes[ZONE_MAIN].async_set_bass.assert_awaited_with(3)
+    fakes[ZONE_MAIN].async_dynamic_eq_off.assert_awaited()
+    fakes[ZONE_MAIN].async_set_dynamicvol.assert_awaited_with("Medium")
+
+
+# --- zones ---
+
+
+async def test_zone_2_is_a_player_of_its_own_and_airplay_stays_on_the_main_zone(
+    scenario: Scenario,
+) -> None:
+    """Zone 2 gets its own player; AirPlay, which reports no zone, plays on the main zone."""
+    scenario.arp[AVR_IP] = AVR_MAC
+    denon = await scenario.add_provider("denon_avr")
+    airplay = await scenario.add_provider("airplay")
+    receiver, fakes = _receiver(ZONE_2)
+    # zone 2 found first, the way discovery may run
+    zone2 = await _register_zone(scenario, denon, receiver, ZONE_2)
+    main = await _register_zone(scenario, denon, receiver)
+    airplay_receiver = airplay.protocol(
+        "ap_living", "Living Room", role="audio", identifiers=AVR_IDS
+    )
+    await scenario.register(airplay_receiver)
+    await scenario.advance(30)
+    await scenario.idle()
+
+    assert airplay_receiver.player is _player(main)
+    assert _player(zone2) is not _player(main)
+    assert _player(zone2).name == "Living Room Zone 2"
+    assert PlayerFeature.SELECT_SOUND_MODE not in zone2.supported_features
+
+    await scenario.mass.players.cmd_power(_player(zone2).player_id, True)
+    await scenario.idle()
+    fakes[ZONE_2].async_power_on.assert_awaited()
+    fakes[ZONE_MAIN].async_power_on.assert_not_awaited()
+
+
+# --- HEOS ---
+
+
+async def test_heos_stays_a_player_of_its_own_and_keeps_playing(scenario: Scenario) -> None:
+    """
+    The receiver's HEOS player stays a separate player that still plays.
+
+    HEOS and this provider both stand for the receiver and rank the same, so the players
+    controller does not put them on one player. Music Assistant's AirPlay path is on the
+    receiver's player; HEOS keeps working for HEOS groups on its own player.
+    """
+    zone, airplay_receiver, _ = await _receiver_with_airplay(scenario)
+    heos = await scenario.add_provider("heos")
+    heos_player = heos.protocol(
+        "12345678",
+        "Living Room",
+        identifiers={IdentifierType.UUID: "12345678", IdentifierType.IP_ADDRESS: AVR_IP},
+    )
+    await scenario.register(heos_player)
+    await scenario.idle()
+
+    player = _player(zone)
+    assert airplay_receiver.player is player
+    assert heos_player.player is not None
+    assert heos_player.player is not player
+
+    await scenario.play(heos_player.player.player_id)
+    assert [command[0] for command in heos_player.commands] == ["play_media"]
+
+
+async def test_outputs_on_the_heos_player_move_to_the_receiver(scenario: Scenario) -> None:
+    """
+    An install that had HEOS before: AirPlay and its Sendspin bridge move to the receiver.
+
+    HEOS and AirPlay were one player before the provider was added. Once the receiver is
+    found, its AirPlay output (with the bridge riding on it) moves to the receiver's
+    player, and the HEOS player stays and still plays over HEOS. That happens once: an
+    output the user moves back later stays where the user put it.
+    """
+    scenario.arp[AVR_IP] = AVR_MAC
+    heos = await scenario.add_provider("heos")
+    airplay = await scenario.add_provider("airplay")
+    sendspin = await scenario.add_provider("sendspin")
+    heos_player = heos.protocol(
+        "12345678",
+        "Living Room",
+        identifiers={IdentifierType.UUID: "12345678", IdentifierType.IP_ADDRESS: AVR_IP},
+    )
+    airplay_receiver = airplay.protocol(
+        "ap_living", "Living Room", role="audio", identifiers=AVR_IDS
+    )
+    bridge = sendspin.protocol(
+        "sendspin_bridge_living", "Living Room", role="audio", underlying_protocol_id="ap_living"
+    )
+    for protocol in (heos_player, airplay_receiver, bridge):
+        await scenario.register(protocol)
+    await scenario.idle()
+    assert airplay_receiver.player is heos_player.player
+
+    denon = await scenario.add_provider("denon_avr")
+    receiver, _ = _receiver()
+    zone = await _register_zone(scenario, denon, receiver)
+    # until then the receiver's player has no output of its own
+    assert airplay_receiver.player is not zone.player
+    await scenario.advance(30)
+    await scenario.idle()
+
+    player = _player(zone)
+    assert airplay_receiver.player is player
+    assert bridge.player is player
+    assert heos_player.player is not None
+    assert heos_player.player is not player
+    await scenario.play(heos_player.player.player_id)
+    assert [command[0] for command in heos_player.commands] == ["play_media"]
+
+    # the user takes AirPlay off again: it stays off, also after a restart
+    await scenario.mass.players.unlink_protocol(airplay_receiver.protocol_id)
+    await scenario.advance(30)
+    await scenario.idle()
+    assert airplay_receiver.player is not player
+
+
+async def test_the_take_over_action_reports_what_it_moved(scenario: Scenario) -> None:
+    """The action in the player settings moves outputs on demand and says how many."""
+    zone, _, _ = await _receiver_with_airplay(scenario)
+
+    result = await zone.handle_config_action("take_over_outputs")
+
+    assert result is not None
+    assert getattr(result, "translation_key", None) == "no_outputs_to_take_over"

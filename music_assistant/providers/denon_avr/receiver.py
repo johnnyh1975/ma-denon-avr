@@ -1,0 +1,238 @@
+"""
+One Denon or Marantz AV receiver, as the provider talks to it.
+
+The receiver is reached over its HTTP interface (AppCommand.xml or the older status
+XML), which accepts any number of clients. Telnet (port 23) pushes every change at
+once, but most models accept only one telnet client at a time: when Home Assistant
+or another controller holds it, a second client either fails or pushes the first one
+out. So telnet is opt-in, and the provider falls back to HTTP polling whenever telnet
+is off or not connected.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+from denonavr import DenonAVR
+from denonavr.exceptions import AvrNetworkError, AvrTimoutError, DenonAvrError
+
+from .constants import EXTRA_ZONES, ZONE_MAIN
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+# the errors that mean the receiver can not be reached right now
+UNREACHABLE_ERRORS: tuple[type[Exception], ...] = (
+    AvrNetworkError,
+    AvrTimoutError,
+    OSError,
+    asyncio.TimeoutError,
+)
+
+type ZoneListener = Callable[[], None]
+
+
+class DenonReceiver:
+    """The connection to one receiver and the state of its zones."""
+
+    def __init__(
+        self,
+        host: str,
+        logger: logging.Logger,
+        *,
+        extra_zones: Iterable[str] = (),
+        use_telnet: bool = False,
+        timeout: float = 5.0,
+    ) -> None:
+        """
+        Initialize the receiver.
+
+        :param host: The IP address or host name of the receiver.
+        :param logger: The logger of the provider.
+        :param extra_zones: The zones besides the main zone to control (Zone2, Zone3).
+        :param use_telnet: Whether to hold a telnet connection for instant updates.
+        :param timeout: The timeout of a single HTTP request, in seconds.
+        """
+        self.host = host
+        self.logger = logger.getChild(host)
+        self.use_telnet = use_telnet
+        add_zones = {zone: None for zone in extra_zones if zone in EXTRA_ZONES}
+        self.avr = DenonAVR(host, add_zones=add_zones or None, timeout=timeout)
+        self.available = False
+        self._listeners: dict[str, list[ZoneListener]] = {}
+        self._update_lock = asyncio.Lock()
+        self._telnet_task: asyncio.Task[None] | None = None
+
+    # --- identity ---
+
+    @property
+    def name(self) -> str:
+        """Return the name the receiver gives itself."""
+        return self.avr.name or self.host
+
+    @property
+    def manufacturer(self) -> str:
+        """Return the brand of the receiver."""
+        return self.avr.manufacturer or "Denon"
+
+    @property
+    def model(self) -> str:
+        """Return the model of the receiver."""
+        return self.avr.model_name or "AV receiver"
+
+    @property
+    def serial_number(self) -> str | None:
+        """Return the serial number of the receiver, if it reports one."""
+        serial = self.avr.serial_number
+        return str(serial) if serial else None
+
+    @property
+    def zones(self) -> dict[str, DenonAVR]:
+        """Return the zones of the receiver, the main zone first."""
+        zones = self.avr.zones
+        return {ZONE_MAIN: zones[ZONE_MAIN], **{k: v for k, v in zones.items() if k != ZONE_MAIN}}
+
+    @property
+    def telnet_connected(self) -> bool:
+        """Return whether telnet pushes the changes of the receiver right now."""
+        return bool(self.use_telnet and self.avr.telnet_connected and self.avr.telnet_healthy)
+
+    # --- lifecycle ---
+
+    async def async_setup(self) -> None:
+        """
+        Read the receiver's description, inputs, sound modes and zones, then its state.
+
+        :raises DenonAvrError: When the receiver can not be reached or is no AVR.
+        """
+        await self.avr.async_setup()
+        await self.async_update()
+        if self.use_telnet:
+            self.avr.register_callback("ALL", self._on_telnet_event)
+            await self._async_telnet_connect()
+
+    async def async_close(self) -> None:
+        """Close the telnet connection, if any."""
+        if self._telnet_task is not None:
+            self._telnet_task.cancel()
+            self._telnet_task = None
+        if self.use_telnet:
+            self.avr.unregister_callback("ALL", self._on_telnet_event)
+            try:
+                await self.avr.async_telnet_disconnect()
+            except DenonAvrError as err:
+                self.logger.debug("Closing telnet failed: %s", err)
+
+    def ensure_telnet(self) -> None:
+        """Reconnect telnet in the background when it is on and the connection was lost."""
+        if not self.use_telnet or self.telnet_connected or not self.available:
+            return
+        if self._telnet_task is not None and not self._telnet_task.done():
+            return
+        self._telnet_task = asyncio.create_task(self._async_telnet_connect())
+
+    # --- state ---
+
+    async def async_update(self) -> None:
+        """Read the state of every zone over HTTP, plus tone control and Audyssey."""
+        async with self._update_lock:
+            try:
+                for zone in self.zones.values():
+                    await zone.async_update()
+                # these two are read separately and only exist on the main zone
+                await self.avr.async_update_tonecontrol()
+                await self._async_update_audyssey()
+            except UNREACHABLE_ERRORS as err:
+                if self.available:
+                    self.logger.info("Receiver is not reachable: %s", err)
+                self.available = False
+                self._notify(None)
+                raise
+            except DenonAvrError as err:
+                # a receiver that answers but rejects one of the reads stays available
+                self.logger.debug("Update incomplete: %s", err)
+            if not self.available:
+                self.logger.debug("Receiver is reachable")
+            self.available = True
+        # one read covers every zone: tell them all
+        self._notify(None)
+        self.ensure_telnet()
+
+    # --- change notification ---
+
+    def add_listener(self, zone: str, listener: ZoneListener) -> Callable[[], None]:
+        """
+        Call a listener whenever telnet reports a change of a zone.
+
+        :param zone: The zone (Main, Zone2, Zone3).
+        :param listener: Called without arguments, in the event loop.
+        :return: A function that removes the listener again.
+        """
+        self._listeners.setdefault(zone, []).append(listener)
+
+        def remove() -> None:
+            if listener in self._listeners.get(zone, []):
+                self._listeners[zone].remove(listener)
+
+        return remove
+
+    async def _async_telnet_connect(self) -> None:
+        """Open the telnet connection; the HTTP poll stands in while that fails."""
+        try:
+            await self.avr.async_telnet_connect()
+        except (*UNREACHABLE_ERRORS, DenonAvrError) as err:
+            self.logger.info(
+                "Telnet is not available (%s); another controller may hold the only "
+                "telnet connection. Falling back to polling over HTTP",
+                err,
+            )
+
+    async def _async_update_audyssey(self) -> None:
+        """Read the Audyssey settings; models without Audyssey (Dirac) reject the read."""
+        try:
+            await self.avr.async_update_audyssey()
+        except DenonAvrError as err:
+            self.logger.debug("No Audyssey settings: %s", err)
+
+    def _on_telnet_event(self, zone: str, event: str, parameter: str) -> None:
+        """Pass a telnet event on to the listeners of its zone; denonavr already applied it."""
+        del event, parameter  # the library keeps the state, the listeners only re-read it
+        self._notify(None if zone in ("All", "", None) else zone)
+
+    def _notify(self, zone: str | None) -> None:
+        """
+        Call the listeners of a zone, or of every zone.
+
+        :param zone: The zone whose state changed, None for all of them.
+        """
+        targets = self._listeners.values() if zone is None else [self._listeners.get(zone, [])]
+        for listeners in list(targets):
+            for listener in list(listeners):
+                listener()
+
+
+def level_from_db(volume_db: float | None) -> int | None:
+    """
+    Return the Music Assistant level (0..100) of a receiver volume in dB.
+
+    The level is the receiver's own absolute scale: 0 is -80 dB, 80 is 0 dB, 98 is +18 dB.
+
+    :param volume_db: The volume as the receiver reports it, -80.0..18.0.
+    """
+    if volume_db is None:
+        return None
+    return max(0, min(100, round(volume_db + 80.0)))
+
+
+def db_from_level(level: int, max_level: int = 98) -> float:
+    """
+    Return the receiver volume in dB for a Music Assistant level, in steps of 0.5 dB.
+
+    :param level: The level, 0..100.
+    :param max_level: The highest level the receiver accepts.
+    """
+    level = max(0, min(level, max_level))
+    return round((level - 80.0) * 2) / 2

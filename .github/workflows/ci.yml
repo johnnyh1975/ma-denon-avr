@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # the commit the provider was last tested against, and the server's current dev branch
+        server_ref: [pinned, dev]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pick the server commit
+        id: ref
+        run: |
+          if [ "${{ matrix.server_ref }}" = "pinned" ]; then
+            echo "ref=$(cat MA_SERVER_REF)" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=dev" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        with:
+          repository: music-assistant/server
+          ref: ${{ steps.ref.outputs.ref }}
+          path: server
+      - uses: astral-sh/setup-uv@v6
+      - name: Install the server with its test dependencies
+        working-directory: server
+        run: |
+          uv venv -p 3.14
+          uv pip install -e ".[test]"
+      - name: Put the provider into the server
+        run: scripts/link_into_ma.sh server
+      - name: Server checks on the provider
+        working-directory: server
+        run: |
+          source .venv/bin/activate
+          python -m scripts.gen_requirements_all
+          python -m scripts.build_translations
+          for check in check_config_entries check_manifests check_provider_icons \
+                       check_translatable_labels check_method_order check_blocking_io \
+                       check_datetime_helpers; do
+            python -m scripts.$check music_assistant/providers/denon_avr
+          done
+          ruff check music_assistant/providers/denon_avr tests/providers/denon_avr
+          ruff format --check music_assistant/providers/denon_avr tests/providers/denon_avr
+          mypy music_assistant/providers/denon_avr tests/providers/denon_avr
+          codespell music_assistant/providers/denon_avr tests/providers/denon_avr
+      - name: Tests
+        working-directory: server
+        run: |
+          source .venv/bin/activate
+          pytest tests/providers/denon_avr -q
