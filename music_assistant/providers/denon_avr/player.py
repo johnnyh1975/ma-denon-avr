@@ -817,8 +817,10 @@ class DenonZonePlayer(PlayerProtocol):
         except RENDERER_ERRORS:
             return
         state = device.transport_state
-        if self.avr.input_func != self._zone_stream_input_or_none() or self.avr.power != "ON":
-            # someone switched the zone to another input or off: the stream is not heard
+        if not _plays_network(self.avr):
+            # someone switched the zone to another input or off: the stream is not heard.
+            # Any network input counts: the receiver may report the stream under another
+            # name than the input selected for it (NET, Online Music for HEOS Music).
             self._streaming = False
             self._attr_playback_state = PlaybackState.IDLE
         elif state == TransportState.PLAYING:

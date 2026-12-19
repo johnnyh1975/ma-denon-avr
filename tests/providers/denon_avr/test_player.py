@@ -15,7 +15,13 @@ from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
-from music_assistant_models.enums import IdentifierType, PlayerFeature, ProtocolRole
+from async_upnp_client.profiles.dlna import TransportState
+from music_assistant_models.enums import (
+    IdentifierType,
+    PlaybackState,
+    PlayerFeature,
+    ProtocolRole,
+)
 
 from music_assistant.constants import CONF_PLAYERS
 from music_assistant.providers.denon_avr.constants import (
@@ -571,11 +577,25 @@ async def test_zone_2_plays_on_its_own_over_the_renderer(scenario: Scenario) -> 
     renderer.async_play.assert_awaited()
     fakes[ZONE_MAIN].async_set_input_func.assert_not_awaited()
 
+    # the receiver reports the stream under another network input name: it still plays
+    fakes[ZONE_2].input_func = "Online Music"
+    renderer.transport_state = TransportState.PLAYING
+    await scenario.advance(15)
+    await scenario.idle()
+    assert _player(extra[ZONE_2]).playback_state == PlaybackState.PLAYING
+
     await scenario.mass.players.cmd_stop(zone2_id)
     await scenario.idle()
     renderer.async_stop.assert_awaited()
     # the zone keeps its power and input
     fakes[ZONE_2].async_power_off.assert_not_awaited()
+
+    # playing again, then switched to another input: the stream is not heard any more
+    await scenario.play(zone2_id)
+    fakes[ZONE_2].input_func = "Phono"
+    await scenario.advance(15)
+    await scenario.idle()
+    assert _player(extra[ZONE_2]).playback_state == PlaybackState.IDLE
 
 
 # --- HEOS ---
