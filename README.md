@@ -1,37 +1,93 @@
 # Denon & Marantz AVR for Music Assistant
 
-A [Music Assistant](https://music-assistant.io) player provider that controls Denon and Marantz
-AV receivers next to AirPlay playback.
+A community player provider for [Music Assistant](https://music-assistant.io) that controls Denon
+and Marantz AV receivers, zone by zone, while the audio goes over the receiver's own AirPlay or
+DLNA renderer (or a Sendspin bridge on AirPlay).
 
-- **Every zone is a player of its own**: power, volume, mute and input of the main zone, Zone 2 and Zone 3; sound mode on the main zone.
-- **Sound settings as player options** (and so as Home Assistant entities through the Music
-  Assistant integration): tone control with bass and treble, Dynamic EQ, Dynamic Volume,
-  reference level offset, MultEQ; with telnet also display dimmer, sleep timer and ECO mode.
-- **One player per receiver**: the provider controls, AirPlay (or DLNA) plays, and a Sendspin
-  bridge on AirPlay joins the same player. Music Assistant switches the receiver on before it
-  plays.
-- **HEOS keeps working** as a player of its own. If AirPlay was on the HEOS player before, it
-  moves to the receiver's player once, by itself.
-- **Works next to Home Assistant**: it talks HTTP, which takes any number of clients. Telnet,
-  which most receivers allow only one client on, is an opt-in setting.
+## Features
 
-How it fits into Music Assistant is in
-[the provider's README](music_assistant/providers/denon_avr/README.md).
+- **One player per zone**: the receiver (main zone), and Zone 2 and Zone 3 as players of their own,
+  each with power, volume, mute and input; sound mode on the main zone.
+- **Music plays in**: an option of the receiver's player. Choose the main zone, Zone 2 or Zone 3;
+  power, volume and mute follow that zone. Music can play in Zone 2 while the TV keeps playing in
+  the main zone, and the volume slider sets Zone 2, not the main zone that AirPlay would set.
+- **Zones play together as groups**: group Zone 2 with the receiver's player to hear the same
+  music there, ungroup it to stop. The receiver has one network stream, so the zones share it; the
+  last player to start wins it.
+- **Zone 2 and Zone 3 can play by themselves**, over the receiver's media renderer.
+- **Sound settings as player options**: tone control with bass and treble, Dynamic EQ, Dynamic
+  Volume, reference level offset, MultEQ; with telnet also display dimmer, sleep timer and ECO
+  mode.
+- **Never ends a film**: switching a player off only switches off zones that still play music
+  from the network.
+- **Works next to Home Assistant**: it talks HTTP, which takes any number of clients. Telnet is an
+  opt-in setting.
 
-## Layout
+## Install
 
-The folders mirror [music-assistant/server](https://github.com/music-assistant/server), so the
-provider can go upstream as it is:
+1. In Music Assistant, open the **Marketplace**, enable the community catalog (admin only) and
+   install **Denon & Marantz AVR**.
+2. Make sure the **AirPlay** player provider is added as well: it carries the audio to the main
+   zone.
+3. Receivers are found on the network and appear in the player list, usually within a minute. If a
+   receiver does not appear, add its IP address in the provider settings.
+
+### If you use the HEOS provider
+
+Nothing changes by itself. The receiver's HEOS player stays and keeps playing. To use this
+provider's player instead, open its settings and use **Take over from the HEOS player**: the
+receiver's AirPlay and DLNA output move to this player and the HEOS player is switched off. Switch
+it on again in its settings if you use HEOS groups; it stays on then.
+
+## Settings
+
+Provider settings:
+
+- **Find receivers on the network**: search with SSDP. On by default.
+- **Receivers by IP address**: for receivers that are not found on their own.
+- **Additional zones**: which zones besides the main zone get a player. Zone 2 and Zone 3 by
+  default; a zone the receiver does not have is left out.
+- **Instant updates over telnet** (advanced): telnet reports changes at once, but many receivers
+  take only one telnet connection, which Home Assistant often holds. Without it the provider reads
+  the receiver over HTTP every 10 seconds.
+
+Player settings, under **Receiver**:
+
+- **Input for playback**: the input a zone switches to when Music Assistant starts playback.
+  Automatic is right for most receivers.
+- **Take over from the HEOS player**: see above.
+
+Player settings of Zone 2 and Zone 3, under **Zones playing together**:
+
+- **When this zone stops playing along**: switch off, switch to an input, or do nothing. Only a zone
+  still on the network input is touched.
+- **When the receiver's player starts other music**: play along, or stop playing along.
+
+## Known issues
+
+- Receivers whose port 80 redirects to HTTPS (for example AVR-S750H, AVR-S660H, AVR-X1700H,
+  DRA-800H) are not supported yet.
+- Dimmer, sleep timer and ECO mode are shown only with telnet, because the receiver reports them
+  only there.
+
+Tested on an AVR-X2600H (with HEOS) and an AVR-X2000 (without HEOS). Questions and problems:
+[issues](https://github.com/johnnyh1975/ma-denon-avr/issues).
+
+## Develop
+
+How the provider fits into Music Assistant is in [its README](denon_avr/README.md).
 
 | Path | What |
 |---|---|
-| `music_assistant/providers/denon_avr/` | the provider |
+| `denon_avr/` | the provider, as the community catalog installs it |
+| `denon_avr/translations/` | texts in other languages (English is in `strings.json`) |
 | `tests/providers/denon_avr/` | its tests, on the server's scenario harness |
 | `MA_SERVER_REF` | the server commit it was last tested against |
-| `scripts/link_into_ma.sh` | copies (or symlinks) both into a server checkout |
+| `scripts/link_into_ma.sh` | copies (or symlinks) provider and tests into a server checkout |
 | `scripts/run_test_server.sh` | starts a test server with the provider, for a test at the receivers |
 
-## Develop and test
+The tests use the scenario harness of the server's own test suite, so they run inside a checkout of
+[music-assistant/server](https://github.com/music-assistant/server):
 
 ```bash
 git clone https://github.com/music-assistant/server.git ma-server
@@ -41,24 +97,27 @@ cd ma-server && scripts/setup.sh && source .venv/bin/activate
 pytest tests/providers/denon_avr
 ```
 
-## Try it on real receivers
+CI also runs the checks of the community catalog on every push.
 
-`scripts/run_test_server.sh` sets up its own server copy and data folder (beside an existing
-Music Assistant, which it does not touch) and loads the provider straight from this repository
-as one of its own providers. It needs only curl: uv, Python 3.14, the AirPlay sender and, on macOS, FFmpeg are
-fetched into the test folder. No Homebrew, git or admin rights.
+### Try it on real receivers
+
+`scripts/run_test_server.sh` sets up its own server copy and data folder (beside an existing Music
+Assistant, which it does not touch) and loads the provider straight from this repository. It needs
+only curl: uv, Python 3.14, the AirPlay sender and, on macOS, FFmpeg are fetched into the test
+folder. No Homebrew, git or admin rights.
 
 ```bash
 bash scripts/run_test_server.sh     # server in ~/ma-denon-test
 ```
 
-While the repository is private, download it through the browser (Code, Download ZIP) instead of
-cloning it.
-
-Open `http://localhost:8095`, finish the setup, and add "Denon & Marantz AVR" (and
-AirPlay, HEOS) under Settings, Providers.
+Open `http://localhost:8095`, finish the setup, and add "Denon & Marantz AVR" (and AirPlay, HEOS)
+under Settings, Providers.
 
 ## Library
 
-Receiver communication uses [denonavr](https://github.com/ol-iver/denonavr) (MIT), the library
-Home Assistant's own Denon integration uses.
+Receiver communication uses [denonavr](https://github.com/ol-iver/denonavr) (MIT), the library Home
+Assistant's own Denon integration uses.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).

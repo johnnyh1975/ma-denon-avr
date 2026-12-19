@@ -36,7 +36,7 @@ jobs:
           # the requirements of every provider, as the server's own CI installs them (the
           # scenario harness and mypy import other player providers), plus this provider's
           uv pip install --index-strategy unsafe-best-match -e . ".[test]" -r requirements_all.txt \
-            $(python3 -c "import json; print(' '.join(json.load(open('../music_assistant/providers/denon_avr/manifest.json'))['requirements']))")
+            $(python3 -c "import json; print(' '.join(json.load(open('../denon_avr/manifest.json'))['requirements']))")
       - name: Put the provider into the server
         run: scripts/link_into_ma.sh server
       - name: Server checks on the provider
@@ -53,9 +53,18 @@ jobs:
           ruff check music_assistant/providers/denon_avr tests/providers/denon_avr
           ruff format --check music_assistant/providers/denon_avr tests/providers/denon_avr
           mypy music_assistant/providers/denon_avr tests/providers/denon_avr
-          codespell music_assistant/providers/denon_avr tests/providers/denon_avr
+          codespell --skip "*/translations/*" music_assistant/providers/denon_avr tests/providers/denon_avr
       - name: Tests
         working-directory: server
         run: |
           source .venv/bin/activate
           pytest tests/providers/denon_avr -q
+
+  # the checks the community catalog runs on every release: the manifest, the requirements
+  # against a channel and loading the provider in the server image of that channel
+  catalog:
+    name: Catalog checks
+    uses: music-assistant/community-catalog/.github/workflows/check-provider.yml@main
+    with:
+      folder: denon_avr
+      channel: nightly

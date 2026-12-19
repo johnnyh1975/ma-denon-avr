@@ -60,7 +60,7 @@ import json, sys
 from pathlib import Path
 
 here, server = Path(sys.argv[1]), Path(sys.argv[2])
-manifests = [here / "music_assistant/providers/denon_avr/manifest.json"] + [
+manifests = [here / "denon_avr/manifest.json"] + [
     server / f"music_assistant/providers/{name}/manifest.json"
     for name in ("airplay", "heos", "dlna", "sendspin")
 ]
@@ -115,22 +115,32 @@ fi
 # repository is used at the next start). As a community provider it would not load: the
 # community catalog installs wheels only, and denonavr needs netifaces, which has none for
 # Python 3.14.
-ln -sfn "${here}/music_assistant/providers/denon_avr" \
+ln -sfn "${here}/denon_avr" \
   "${server}/music_assistant/providers/denon_avr"
 cd "${server}"
 # The labels of the settings come from the translation files; the server's own copies do not
 # know this provider yet: build them from its strings.json (English) and add the German texts.
 "${py}" -m scripts.build_translations >/dev/null
-"${py}" - "${here}/scripts/translations" "${server}/music_assistant/translations" <<'PY'
+"${py}" - "${here}/denon_avr/translations" "${server}/music_assistant/translations" <<'PY'
 import json
 import sys
 from pathlib import Path
+
+
+def flat(texts, prefix):
+    for key, value in texts.items():
+        if isinstance(value, dict):
+            yield from flat(value, f"{prefix}.{key}")
+        else:
+            yield f"{prefix}.{key}", value
+
 
 ours, theirs = Path(sys.argv[1]), Path(sys.argv[2])
 for source in ours.glob("*.json"):
     target = theirs / source.name
     merged = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
-    merged.update(json.loads(source.read_text(encoding="utf-8")))
+    texts = json.loads(source.read_text(encoding="utf-8"))
+    merged.update(dict(flat(texts, "provider.denon_avr")))
     target.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 PY
 PYTHONDEVMODE=1 exec "${py}" -m music_assistant \

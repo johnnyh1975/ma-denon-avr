@@ -1,0 +1,127 @@
+{
+  "manifest": {
+    "description": "Denon- und Marantz-AV-Receiver steuern: Ein/Aus, Lautstärke, Eingang, Klangmodus und Klangeinstellungen, neben der Wiedergabe über AirPlay."
+  },
+  "config_categories": {
+    "receiver": "Receiver",
+    "zones": "Zusammenspiel der Zonen"
+  },
+  "config_entries": {
+    "ssdp_discovery": {
+      "label": "Receiver im Netzwerk suchen",
+      "description": "Denon- und Marantz-Receiver im lokalen Netzwerk suchen (SSDP)."
+    },
+    "manual_discovery_ip_addresses": {
+      "label": "Receiver per IP-Adresse",
+      "description": "IP-Adressen von Receivern, die nicht von selbst gefunden werden, zum Beispiel in einem anderen Subnetz. Eine pro Zeile."
+    },
+    "extra_zones": {
+      "label": "Weitere Zonen",
+      "description": "Zone 2 und Zone 3 sind eigene Player mit Ein/Aus, Lautstärke und Eingang, neben der Hauptzone. Eine Zone, die der Receiver nicht hat, entfällt. Haken entfernen, um den Player einer Zone auszublenden.",
+      "options": {
+        "Zone2": "Zone 2",
+        "Zone3": "Zone 3"
+      }
+    },
+    "use_telnet": {
+      "label": "Sofortige Aktualisierung über Telnet",
+      "description": "Die meisten Receiver nehmen nur eine Telnet-Verbindung gleichzeitig an. Nur einschalten, wenn kein anderes System (etwa Home Assistant) Telnet mit diesem Receiver nutzt. Ohne Telnet liest Music Assistant den Receiver alle 10 Sekunden."
+    },
+    "playback_input": {
+      "label": "Eingang für die Wiedergabe",
+      "description": "Der Eingang, auf den die Zone schaltet, wenn Music Assistant die Wiedergabe startet. Automatisch: Die Hauptzone schaltet selbst auf AirPlay oder Netzwerk, Zone 2 und 3 nehmen ihren Netzwerkeingang (HEOS Music, Online Music oder NET). Nur einen Eingang wählen, wenn das bei deinem Receiver nicht klappt.",
+      "options": {
+        "__auto__": "Automatisch"
+      }
+    },
+    "take_over_outputs": {
+      "label": "Vom HEOS-Player übernehmen",
+      "description": "Verschiebt den AirPlay- und DLNA-Ausgang des Receivers von seinem HEOS-Player (oder einem anderen Player) zu diesem Player und schaltet den HEOS-Player ab. Von selbst passiert nichts: Nutze das einmal, wenn du diesen Player statt des HEOS-Players willst. Für HEOS-Gruppen kannst du den HEOS-Player in seinen Einstellungen wieder einschalten."
+    },
+    "leave_action": {
+      "label": "Wenn diese Zone nicht mehr mitspielt",
+      "description": "Was die Zone tut, wenn sie keine Musik von Music Assistant mehr spielt: Du hast sie aus einer Gruppe genommen, oder eine andere Zone des Receivers hat eigene Musik gestartet (der Receiver hat einen Netzwerk-Stream für alle Zonen). Nur eine Zone, die noch auf dem Netzwerkeingang steht, wird angefasst, ein Film endet also nie.",
+      "options": {
+        "off": "Ausschalten",
+        "input": "Auf einen Eingang schalten",
+        "keep": "Nichts tun"
+      }
+    },
+    "leave_input": {
+      "label": "Auf diesen Eingang schalten",
+      "description": "Gilt bei „Auf einen Eingang schalten“. Zur Wahl stehen nur Eingänge ohne Netzwerk."
+    },
+    "on_taken_over": {
+      "label": "Wenn am Receiver-Player andere Musik startet",
+      "description": "Der Receiver hat einen Netzwerk-Stream für alle Zonen. Startet am Receiver-Player Musik, während diese Zone eigene spielt, kann diese Zone mitspielen (sie erscheint dann mit dem Receiver-Player gruppiert) oder wie oben eingestellt aufhören.",
+      "options": {
+        "listen": "Mitspielen",
+        "leave": "Nicht mitspielen"
+      }
+    }
+  },
+  "player_options": {
+    "music_zone": {
+      "name": "Musik spielt in",
+      "options": {
+        "main": "Hauptzone",
+        "zone2": "Zone 2",
+        "zone3": "Zone 3"
+      }
+    },
+    "tone_control": {
+      "name": "Klangregelung"
+    },
+    "dynamic_eq": {
+      "name": "Dynamic EQ"
+    },
+    "dynamic_volume": {
+      "name": "Dynamic Volume",
+      "options": {
+        "off": "Aus",
+        "light": "Leicht",
+        "medium": "Mittel",
+        "heavy": "Stark"
+      }
+    },
+    "reference_level_offset": {
+      "name": "Referenzpegel-Versatz",
+      "options": {
+        "0_db": "0 dB",
+        "plus_5_db": "+5 dB",
+        "plus_10_db": "+10 dB",
+        "plus_15_db": "+15 dB"
+      }
+    },
+    "multi_eq": {
+      "name": "MultEQ",
+      "options": {
+        "off": "Aus",
+        "flat": "Flat",
+        "l_r_bypass": "L/R Bypass",
+        "reference": "Reference"
+      }
+    },
+    "dimmer": {
+      "name": "Display-Helligkeit",
+      "options": {
+        "off": "Aus",
+        "dark": "Dunkel",
+        "dim": "Gedimmt",
+        "bright": "Hell"
+      }
+    },
+    "eco_mode": {
+      "name": "ECO-Modus",
+      "options": {
+        "off": "Aus",
+        "on": "Ein",
+        "auto": "Automatisch"
+      }
+    }
+  },
+  "config_actions": {
+    "outputs_taken_over": "{0} Ausgang/Ausgänge des Receivers zu diesem Player verschoben. Ein HEOS-Player des Receivers ist abgeschaltet; für HEOS-Gruppen schaltest du ihn in seinen Einstellungen wieder ein.",
+    "no_outputs_to_take_over": "Kein AirPlay- oder DLNA-Ausgang dieses Receivers liegt an einem anderen Player. Ein HEOS-Player des Receivers ist abgeschaltet; für HEOS-Gruppen schaltest du ihn in seinen Einstellungen wieder ein."
+  }
+}
