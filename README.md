@@ -29,6 +29,7 @@ provider can go upstream as it is:
 | `tests/providers/denon_avr/` | its tests, on the server's scenario harness |
 | `MA_SERVER_REF` | the server commit it was last tested against |
 | `scripts/link_into_ma.sh` | copies (or symlinks) both into a server checkout |
+| `scripts/run_test_server.sh` | starts a test server with the provider, for a test at the receivers |
 
 ## Develop and test
 
@@ -40,8 +41,18 @@ cd ma-server && scripts/setup.sh && source .venv/bin/activate
 pytest tests/providers/denon_avr
 ```
 
-To try it on real receivers, run the server from that checkout (`python -m music_assistant`)
-and add "Denon & Marantz AVR" under Settings, Providers.
+## Try it on real receivers
+
+`scripts/run_test_server.sh` sets up its own server checkout and data folder (beside an existing
+Music Assistant, which it does not touch) and loads the provider straight from this repository
+in dev mode. It needs git, [uv](https://docs.astral.sh/uv/) and FFmpeg 8 or later.
+
+```bash
+scripts/run_test_server.sh            # server in ~/ma-denon-test
+```
+
+Open `http://<this computer>:8095`, finish the setup, and add "Denon & Marantz AVR" (and
+AirPlay, HEOS) under Settings, Providers.
 
 ## Library
 
