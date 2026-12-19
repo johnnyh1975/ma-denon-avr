@@ -67,6 +67,9 @@ NETWORK_INPUTS: Final = frozenset(
     }
 )
 
+# the input of a second zone that plays whatever the main zone plays
+ZONE_FOLLOWS_MAIN: Final = "source"
+
 # the inputs a second zone plays the receiver's network stream on, most specific first
 ZONE_STREAM_INPUTS: Final = (
     "heos music",

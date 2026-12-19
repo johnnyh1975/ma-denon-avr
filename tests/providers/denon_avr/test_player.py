@@ -966,3 +966,32 @@ async def test_switching_the_main_zone_on_joins_the_music_of_zone_2(scenario: Sc
     assert renderer.async_set_transport_uri.await_count == 1
     assert zone_player.playback_state == PlaybackState.PLAYING
     assert player.synced_to == zone_player.player_id
+
+
+async def test_a_zone_on_source_hears_the_music_of_the_main_zone(scenario: Scenario) -> None:
+    """Zone 2 on "Source" plays what the main zone plays: synced while that is the network."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    player = _player(main)
+    zone_player = _player(extra[ZONE_2])
+    fakes[ZONE_MAIN].input_func = "AirPlay"
+    await scenario.play(player.player_id)
+
+    fakes[ZONE_2].power = "ON"
+    fakes[ZONE_2].input_func = "SOURCE"
+    extra[ZONE_2].refresh()
+    await scenario.idle()
+    assert zone_player.synced_to == player.player_id
+
+    # the main zone back on the TV: zone 2 hears the TV, not the music
+    fakes[ZONE_MAIN].input_func = "TV Audio"
+    main.refresh()
+    await scenario.idle()
+    assert zone_player.synced_to is None
+
+
+async def test_a_zone_pauses_by_stopping_its_stream(scenario: Scenario) -> None:
+    """A second zone's continuous stream stalls when paused: MA stops it instead."""
+    main, extra, _ = await _receiver_with_zones(scenario, ZONE_2)
+    assert extra[ZONE_2].stops_on_pause is True
+    assert main.stops_on_pause is False
+    assert main.trusts_reported_source is True

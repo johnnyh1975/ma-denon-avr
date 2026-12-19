@@ -70,7 +70,16 @@ off if it played the network. A zone's own playback switches off the other zones
 as they would hear its stream too, unless they are grouped with it.
 
 Bluetooth, USB, Spotify Connect and internet radio count as sources of their own, not as the
-network stream: a zone on them is never switched off or grouped as Music Assistant's music.
+network stream: a zone on them is never switched off or grouped as Music Assistant's music. The
+provider reports such inputs (and TV, Phono and the like) as the player's source and trusts them,
+so switching the receiver to the TV while Music Assistant plays ends its queue as a takeover.
+
+A second zone on "Source" plays what the main zone plays: while that is the network, it shows
+synced to the receiver's player too.
+
+Pause in a second zone stops its stream and resumes it where it was (`stops_on_pause`): a paused
+UPnP stream would stall. To cap the volume, use Music Assistant's own "Maximum volume" setting of
+the player.
 
 Switching the main zone on while Zone 2 plays: if the main zone is on its network input it hears
 Zone 2's music and shows synced to it, and play on the receiver's player goes to Zone 2.

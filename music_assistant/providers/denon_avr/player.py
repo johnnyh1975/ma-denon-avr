@@ -74,6 +74,7 @@ from .constants import (
     SLEEP_CHOICES,
     TAKE_OVER_DELAY,
     VOLUME_MAX_LEVEL,
+    ZONE_FOLLOWS_MAIN,
     ZONE_IDENTIFIERS,
     ZONE_MAIN,
     ZONE_STREAM_INPUTS,
@@ -123,9 +124,22 @@ def _network_input(avr: DenonAVR) -> str | None:
     return None
 
 
-def _plays_network(avr: DenonAVR) -> bool:
-    """Return whether a zone is on and plays the receiver's network stream."""
-    return avr.power == "ON" and (avr.input_func or "").lower() in NETWORK_INPUTS
+def _plays_network(avr: DenonAVR, main: DenonAVR | None = None) -> bool:
+    """
+    Return whether a zone is on and plays the receiver's network stream.
+
+    A second zone on "Source" plays what the main zone plays: the network stream too
+    while the main zone is on it.
+
+    :param avr: The zone.
+    :param main: The main zone, for a second zone that may follow it.
+    """
+    if avr.power != "ON":
+        return False
+    current = (avr.input_func or "").lower()
+    if current == ZONE_FOLLOWS_MAIN and main is not None and main is not avr:
+        return _plays_network(main)
+    return current in NETWORK_INPUTS
 
 
 def _select(key: str, value: str, choices: tuple[str, ...]) -> PlayerOption:
@@ -209,6 +223,13 @@ class DenonZonePlayer(PlayerProtocol):
             # a second zone plays the receiver's network stream itself, see renderer.py
             features |= {PlayerFeature.PLAY_MEDIA, PlayerFeature.PAUSE}
         self._attr_supported_features = features
+        # the inputs this provider reports are the receiver's own: AirPlay and the other
+        # network inputs, where Music Assistant's audio arrives, are never reported, so a
+        # reported source (TV, Bluetooth, Spotify Connect) is a real takeover
+        self._attr_trusts_reported_source = True
+        # a second zone plays one continuous stream over the renderer: a paused renderer
+        # stalls it, so Music Assistant stops it instead and resumes where it was
+        self._attr_stops_on_pause = not is_main
         self._streaming = False
         # the zones last shown synced to this player
         self._shown_members: list[str] = []
@@ -675,13 +696,13 @@ class DenonZonePlayer(PlayerProtocol):
 
     def hears_network(self) -> bool:
         """Return whether this zone is on the network without music of its own."""
-        return _plays_network(self.avr) and not self.has_music()
+        return _plays_network(self.avr, self.receiver.zones[ZONE_MAIN]) and not self.has_music()
 
     async def join_network(self) -> None:
         """Switch this zone on and to its network input, to hear the music of another zone."""
         if self.avr.power != "ON":
             await self._command("power on", self.avr.async_power_on())
-        if not _plays_network(self.avr):
+        if not _plays_network(self.avr, self.receiver.zones[ZONE_MAIN]):
             if self.zone == ZONE_MAIN:
                 stream_input = self._playback_input() or _network_input(self.avr)
                 if not stream_input:
@@ -794,7 +815,11 @@ class DenonZonePlayer(PlayerProtocol):
         ]
         # a network input is how Music Assistant's own audio arrives: never report it as a
         # foreign source, or MA would read its own AirPlay stream as a takeover
-        current = avr.input_func
+        # the main player shows the input of the zone its music plays in
+        if self.zone == ZONE_MAIN:
+            current = self.receiver.zones[self._music_zones()[0]].input_func
+        else:
+            current = avr.input_func
         if current and current.lower() not in NETWORK_INPUTS:
             self._attr_active_source = current
         else:
@@ -1042,7 +1067,7 @@ class DenonZonePlayer(PlayerProtocol):
         except RENDERER_ERRORS:
             return
         state = device.transport_state
-        if not _plays_network(self.avr):
+        if not _plays_network(self.avr, self.receiver.zones[ZONE_MAIN]):
             # someone switched the zone to another input or off: the stream is not heard.
             # Any network input counts: the receiver may report the stream under another
             # name than the input selected for it (NET, Online Music for HEOS Music).
@@ -1147,7 +1172,7 @@ class DenonZonePlayer(PlayerProtocol):
     async def _music_off(self, zone: str) -> None:
         """Switch a zone off, but only while it plays the network: never end a film."""
         avr = self.receiver.zones[zone]
-        if _plays_network(avr):
+        if _plays_network(avr, self.receiver.zones[ZONE_MAIN]):
             await self._command(f"power off {zone}", avr.async_power_off())
 
     async def _choose_music_zone(self, choice: str) -> None:
@@ -1155,7 +1180,10 @@ class DenonZonePlayer(PlayerProtocol):
         if choice != MUSIC_ALL_ZONES and choice not in self.receiver.zones:
             raise PlayerCommandFailed(f"{self.display_name}: unknown zone {choice}")
         before = self._music_zones()
-        playing = any(_plays_network(self.receiver.zones[zone]) for zone in before)
+        playing = any(
+            _plays_network(self.receiver.zones[zone], self.receiver.zones[ZONE_MAIN])
+            for zone in before
+        )
         self.mass.config.set_protocol_value(self.protocol_id, CONF_MUSIC_ZONE, choice)
         after = self._music_zones(choice)
         if playing:
