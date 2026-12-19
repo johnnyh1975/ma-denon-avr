@@ -381,6 +381,7 @@ class DenonZonePlayer(PlayerProtocol):
         return [
             ConfigEntry(
                 key=CONF_PLAYBACK_INPUT,
+                category="receiver",
                 type=ConfigEntryType.STRING,
                 default_value=PLAYBACK_INPUT_AUTO,
                 required=False,
@@ -394,6 +395,7 @@ class DenonZonePlayer(PlayerProtocol):
                 [
                     ConfigEntry(
                         key=ACTION_TAKE_OVER_OUTPUTS,
+                        category="receiver",
                         type=ConfigEntryType.ACTION,
                         action=ACTION_TAKE_OVER_OUTPUTS,
                     ),
@@ -826,6 +828,7 @@ class DenonZonePlayer(PlayerProtocol):
         entries = [
             ConfigEntry(
                 key=CONF_LEAVE_ACTION,
+                category="zones",
                 type=ConfigEntryType.STRING,
                 default_value=LEAVE_OFF,
                 options=leave_options,
@@ -836,6 +839,7 @@ class DenonZonePlayer(PlayerProtocol):
             entries.append(
                 ConfigEntry(
                     key=CONF_LEAVE_INPUT,
+                    category="zones",
                     type=ConfigEntryType.STRING,
                     default_value=own_inputs[0],
                     options=[
@@ -850,6 +854,7 @@ class DenonZonePlayer(PlayerProtocol):
             entries += [
                 ConfigEntry(
                     key=CONF_ON_TAKEN_OVER,
+                    category="zones",
                     type=ConfigEntryType.STRING,
                     default_value=TAKEN_OVER_LISTEN,
                     options=[

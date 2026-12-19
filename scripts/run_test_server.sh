@@ -118,6 +118,21 @@ fi
 ln -sfn "${here}/music_assistant/providers/denon_avr" \
   "${server}/music_assistant/providers/denon_avr"
 cd "${server}"
+# The labels of the settings come from the translation files; the server's own copies do not
+# know this provider yet: build them from its strings.json (English) and add the German texts.
+"${py}" -m scripts.build_translations >/dev/null
+"${py}" - "${here}/scripts/translations" "${server}/music_assistant/translations" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+ours, theirs = Path(sys.argv[1]), Path(sys.argv[2])
+for source in ours.glob("*.json"):
+    target = theirs / source.name
+    merged = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+    merged.update(json.loads(source.read_text(encoding="utf-8")))
+    target.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+PY
 PYTHONDEVMODE=1 exec "${py}" -m music_assistant \
   --data-dir "${base}/data" \
   --log-level "${LOG_LEVEL:-info}"

@@ -1,4 +1,8 @@
 {
+  "config_categories": {
+    "receiver": "Receiver",
+    "zones": "Zones and the network stream"
+  },
   "config_entries": {
     "ssdp_discovery": {
       "label": "Find receivers on the network",
