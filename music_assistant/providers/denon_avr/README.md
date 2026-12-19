@@ -1,9 +1,10 @@
 # Denon & Marantz AVR provider
 
 Controls Denon and Marantz AV receivers from Music Assistant: power, volume, mute, input and sound
-mode of each zone, and the sound settings of the main zone as player options. It plays no audio
-itself. Music Assistant plays to the receiver over the receiver's own AirPlay (preferred) or DLNA
-renderer, or over a Sendspin bridge that rides on AirPlay.
+mode of each zone, and the sound settings of the main zone as player options. Music Assistant
+plays to the receiver over the receiver's own AirPlay (preferred) or DLNA renderer, or over a
+Sendspin bridge that rides on AirPlay. Zone 2 and Zone 3 can also play a stream themselves, over
+the receiver's media renderer (see "Music in other zones").
 
 ## One player per zone
 
@@ -17,18 +18,41 @@ player of its main zone, because AirPlay and DLNA report no zone:
 | this provider, main zone | control, stands for the receiver | the receiver's player |
 | AirPlay, DLNA | audio | the main zone's player (matched by MAC) |
 | Sendspin bridge | audio, rides on AirPlay | the player of the AirPlay receiver |
-| this provider, zone 2/3 | native, stands for its zone | a player of its own (power, volume, input) |
+| this provider, zone 2/3 | native, stands for its zone | a player of its own (power, volume, input, playback) |
 | HEOS | native, stands for the receiver | a player of its own |
 
 The main zone is a `CONTROL` protocol: the receiver's player plays over its AirPlay or DLNA
 output. Zone 2 and Zone 3 have no audio protocol of their own; as control protocols their players
-would count as unreachable and take no command, so they attach as `NATIVE` protocols without
-`PLAY_MEDIA`. They are shown by default; a zone the receiver does not have reports no power state
+would count as unreachable and take no command, so they attach as `NATIVE` protocols. They are
+shown by default; a zone the receiver does not have reports no power state
 and is left out.
 
 `default_output_protocol_domain` is `airplay`, so playback goes over AirPlay unless the user picks
 another output. Volume, mute and power go to this protocol, so the receiver's own level is the
 player's level, also while AirPlay plays.
+
+## Music in other zones
+
+The receiver plays one network stream at a time (AirPlay, DLNA and HEOS share it). Zone 2 can play
+it alone while the main zone stays on the TV (tested with the HEOS app on an AVR-X2600H). The
+provider follows the same rule as the Home Assistant integration Denon AVR Plus, so both behave
+alike:
+
+- **Music plays in** (an option of the receiver's player, offered with more than one zone): the
+  main zone, Zone 2, Zone 3 or all zones. The choice is stored and kept after a restart.
+- **Power** of the receiver's player stands for the chosen zones. On switches them on; for
+  playback a second zone is also switched to its network input (HEOS Music, Online Music or NET).
+  Off switches off only the chosen zones that still play the network, so music never ends a film.
+- **Volume** follows the chosen zone, not the main zone that AirPlay would set. With all zones the
+  main zone gets the level and every other zone moves by as much. **Mute** mutes all chosen zones.
+- Changing the choice while music plays moves the music: new zones start it, zones left out stop
+  it if they still play the network.
+
+A zone's own player can also play by itself: it switches the zone on and to its network input and
+sends the stream to the receiver's UPnP media renderer (`renderer.py`, found by a unicast SSDP
+search). As there is one stream, it ends whatever else the receiver played from the network.
+*Assumed, to be checked on a receiver*: that AirPlay and the renderer play in Zone 2 on its network
+input without switching the main zone.
 
 ## HEOS
 
@@ -41,9 +65,10 @@ time, the protocol moves them to its own player with the public `unlink_protocol
 output the user moves back stays there. The action "Move AirPlay and DLNA of this receiver here"
 in the player settings does the same on demand.
 
-## Connection
+## Connection: HTTP, not telnet
 
-All reads and commands go over the receiver's HTTP interface (`denonavr`: AppCommand.xml on
+The provider stays on HTTP because most receivers allow only one telnet connection, which Home
+Assistant (or Denon AVR Plus) usually holds. All reads and commands go over the receiver's HTTP interface (`denonavr`: AppCommand.xml on
 2016 and later models, the status XML before), which takes any number of clients. One read covers
 every zone and notifies all zone protocols. Telnet pushes changes at once, but most receivers take
 only one telnet client, which Home Assistant often holds. So telnet is an advanced, opt-in setting;

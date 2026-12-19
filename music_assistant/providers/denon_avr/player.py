@@ -11,9 +11,11 @@ the receiver's MAC address; see README.md of this provider.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, cast
 
+from async_upnp_client.profiles.dlna import TransportState
 from denonavr.exceptions import AvrCommandError, DenonAvrError
 from music_assistant_models.config_entries import (
     ConfigActionResult,
@@ -23,6 +25,7 @@ from music_assistant_models.config_entries import (
 from music_assistant_models.enums import (
     ConfigEntryType,
     IdentifierType,
+    PlaybackState,
     PlayerFeature,
     ProtocolRole,
 )
@@ -37,14 +40,17 @@ from music_assistant_models.player import (
     PlayerSource,
 )
 
-from music_assistant.constants import MAIN_ZONE
+from music_assistant.constants import MAIN_ZONE, PlaybackMethod
+from music_assistant.helpers.upnp import create_didl_metadata
 from music_assistant.helpers.util import is_valid_mac_address, normalize_mac_for_matching
 from music_assistant.models.player_protocol import PlayerProtocol
 
 from .constants import (
     ACTION_TAKE_OVER_OUTPUTS,
+    CONF_MUSIC_ZONE,
     CONF_OUTPUTS_TAKEN_OVER,
     CONF_PLAYBACK_INPUT,
+    MUSIC_ALL_ZONES,
     NETWORK_INPUTS,
     OPT_BASS,
     OPT_DIMMER,
@@ -52,6 +58,7 @@ from .constants import (
     OPT_DYNAMIC_VOLUME,
     OPT_ECO_MODE,
     OPT_MULTI_EQ,
+    OPT_MUSIC_ZONE,
     OPT_REFERENCE_LEVEL,
     OPT_SLEEP,
     OPT_TONE_CONTROL,
@@ -64,13 +71,16 @@ from .constants import (
     VOLUME_MAX_LEVEL,
     ZONE_IDENTIFIERS,
     ZONE_MAIN,
+    ZONE_STREAM_INPUTS,
 )
 from .receiver import UNREACHABLE_ERRORS, db_from_level, level_from_db
+from .renderer import RENDERER_ERRORS
 
 if TYPE_CHECKING:
+    from async_upnp_client.profiles.dlna import DmrDevice
     from denonavr import DenonAVR
 
-    from music_assistant.models.player import Player
+    from music_assistant.models.player import Player, PlayerMedia
 
     from .provider import DenonAvrProvider
     from .receiver import DenonReceiver
@@ -96,6 +106,20 @@ def _choice_key(value: str) -> str:
         .replace("db", "_db")
         .strip("_")
     )
+
+
+def _network_input(avr: DenonAVR) -> str | None:
+    """Return a zone's input for the receiver's network stream, by its name, if it has one."""
+    names = {source.lower(): source for source in avr.input_func_list or []}
+    for candidate in ZONE_STREAM_INPUTS:
+        if candidate in names:
+            return str(names[candidate])
+    return None
+
+
+def _plays_network(avr: DenonAVR) -> bool:
+    """Return whether a zone is on and plays the receiver's network stream."""
+    return avr.power == "ON" and (avr.input_func or "").lower() in NETWORK_INPUTS
 
 
 def _select(key: str, value: str, choices: tuple[str, ...]) -> PlayerOption:
@@ -143,7 +167,7 @@ class DenonZonePlayer(PlayerProtocol):
         super().__init__(provider, protocol_id)
         self.receiver = receiver
         self.zone = zone
-        self._remove_listener = receiver.add_listener(zone, self._on_receiver_changed)
+        self._remove_listener = self._listen(receiver)
         self._playback_pending = False
         is_main = zone == ZONE_MAIN
         # The main zone controls the player of the receiver's AirPlay and DLNA output, so it
@@ -172,7 +196,11 @@ class DenonZonePlayer(PlayerProtocol):
         }
         if is_main:
             features |= {PlayerFeature.SELECT_SOUND_MODE, PlayerFeature.OPTIONS}
+        else:
+            # a second zone plays the receiver's network stream itself, see renderer.py
+            features |= {PlayerFeature.PLAY_MEDIA, PlayerFeature.PAUSE}
         self._attr_supported_features = features
+        self._streaming = False
         self._read_state()
 
     # --- what the players controller reads ---
@@ -199,8 +227,15 @@ class DenonZonePlayer(PlayerProtocol):
 
     @property
     def default_output_protocol_domain(self) -> str | None:
-        """Play over AirPlay by default: every network receiver of these brands has it."""
-        return "airplay"
+        """Play the main zone over AirPlay by default: every network receiver has it."""
+        return "airplay" if self.zone == ZONE_MAIN else None
+
+    @property
+    def playback_methods(self) -> set[PlaybackMethod]:
+        """Play a second zone as one continuous stream: the renderer takes no queue."""
+        if self.zone == ZONE_MAIN:
+            return super().playback_methods
+        return {PlaybackMethod.CONTINUOUS}
 
     async def get_config_entries(self) -> list[ConfigEntry]:
         """Return the settings of this zone."""
@@ -222,7 +257,22 @@ class DenonZonePlayer(PlayerProtocol):
                         key=ACTION_TAKE_OVER_OUTPUTS,
                         type=ConfigEntryType.ACTION,
                         action=ACTION_TAKE_OVER_OUTPUTS,
-                    )
+                    ),
+                    # kept by the provider itself; declared so the stored values are read back
+                    ConfigEntry(
+                        key=CONF_MUSIC_ZONE,
+                        type=ConfigEntryType.STRING,
+                        default_value=ZONE_MAIN,
+                        required=False,
+                        hidden=True,
+                    ),
+                    ConfigEntry(
+                        key=CONF_OUTPUTS_TAKEN_OVER,
+                        type=ConfigEntryType.BOOLEAN,
+                        default_value=False,
+                        required=False,
+                        hidden=True,
+                    ),
                 ]
                 if self.zone == ZONE_MAIN
                 else []
@@ -270,9 +320,11 @@ class DenonZonePlayer(PlayerProtocol):
     # --- state ---
 
     async def poll(self) -> None:
-        """Read the state of the receiver over HTTP."""
+        """Read the state of the receiver over HTTP, and of the stream a second zone plays."""
         with contextlib.suppress(*UNREACHABLE_ERRORS):
             await self.receiver.async_update()
+        if self._streaming:
+            await self._read_stream_state()
 
     def attach_receiver(self, receiver: DenonReceiver) -> None:
         """
@@ -282,7 +334,7 @@ class DenonZonePlayer(PlayerProtocol):
         """
         self._remove_listener()
         self.receiver = receiver
-        self._remove_listener = receiver.add_listener(self.zone, self._on_receiver_changed)
+        self._remove_listener = self._listen(receiver)
         self.refresh()
 
     def refresh(self) -> None:
@@ -303,25 +355,53 @@ class DenonZonePlayer(PlayerProtocol):
             self._playback_pending = False
 
     async def power(self, powered: bool) -> None:
-        """Switch the zone on or to standby."""
-        if powered:
-            await self._command("power on", self.avr.async_power_on())
-            playback_input = self._playback_input()
-            if self._playback_pending and playback_input:
-                await self._command(
-                    f"select {playback_input}", self.avr.async_set_input_func(playback_input)
-                )
-        else:
-            await self._command("power off", self.avr.async_power_off())
+        """
+        Switch the zone on or to standby.
+
+        The main player stands for the zones its music plays in. On switches them on; for
+        playback from Music Assistant also to the network input. Off switches off only
+        those that still play the network, so music never ends a film in another zone.
+        """
+        if self.zone != ZONE_MAIN:
+            await self._command(
+                "power on" if powered else "power off",
+                self.avr.async_power_on() if powered else self.avr.async_power_off(),
+            )
+            return
+        for zone in self._music_zones():
+            if powered:
+                await self._music_on(zone, select_input=self._playback_pending)
+            else:
+                await self._music_off(zone)
 
     async def volume_set(self, volume_level: int) -> None:
-        """Set the volume of the zone (0..100 is the receiver's 0..98 scale)."""
-        volume_db = db_from_level(volume_level, VOLUME_MAX_LEVEL)
-        await self._command("volume", self.avr.async_set_volume(volume_db))
+        """
+        Set the volume (0..100 is the receiver's 0..98 scale).
+
+        On the main player the volume follows the zones the music plays in: the first of them
+        gets the level, the others move by as much.
+        """
+        zones = self._music_zones() if self.zone == ZONE_MAIN else [self.zone]
+        lead = level_from_db(self.receiver.zones[zones[0]].volume)
+        change = None if lead is None else volume_level - lead
+        for index, zone in enumerate(zones):
+            avr = self.receiver.zones[zone]
+            if index == 0:
+                wanted = volume_level
+            else:
+                here = level_from_db(avr.volume)
+                if here is None or change is None:
+                    continue
+                wanted = max(0, min(100, here + change))
+            await self._command(
+                f"volume {zone}", avr.async_set_volume(db_from_level(wanted, VOLUME_MAX_LEVEL))
+            )
 
     async def volume_mute(self, muted: bool) -> None:
-        """Mute or unmute the zone."""
-        await self._command("mute", self.avr.async_mute(muted))
+        """Mute or unmute the zone; on the main player the zones the music plays in."""
+        zones = self._music_zones() if self.zone == ZONE_MAIN else [self.zone]
+        for zone in zones:
+            await self._command(f"mute {zone}", self.receiver.zones[zone].async_mute(muted))
 
     async def select_source(self, source: str) -> None:
         """Switch the zone to an input."""
@@ -333,6 +413,9 @@ class DenonZonePlayer(PlayerProtocol):
 
     async def set_option(self, option_key: str, option_value: PlayerOptionValueType) -> None:
         """Change a sound setting of the receiver."""
+        if option_key == OPT_MUSIC_ZONE:
+            await self._choose_music_zone(str(option_value))
+            return
         avr = self.avr
         description = f"set {option_key}"
         match option_key:
@@ -370,13 +453,69 @@ class DenonZonePlayer(PlayerProtocol):
                 await self.receiver.avr.async_update_tonecontrol()
             self.refresh()
 
-    # --- the receiver plays nothing itself: playback goes over its audio protocols ---
+    # --- playback: the main zone plays over AirPlay/DLNA, a second zone over the renderer ---
+
+    async def play_media(self, media: PlayerMedia) -> None:
+        """
+        Play a stream in a second zone: network input, then the receiver's media renderer.
+
+        The main zone is not touched: it stays on its input, for example the TV.
+        """
+        if self.zone == ZONE_MAIN:
+            raise PlayerCommandFailed(f"{self.display_name} plays over AirPlay or DLNA")
+        if self.avr.power != "ON":
+            await self._command("power on", self.avr.async_power_on())
+        stream_input = self._zone_stream_input()
+        if self.avr.input_func != stream_input:
+            await self._command(
+                f"select {stream_input}", self.avr.async_set_input_func(stream_input)
+            )
+        url = await self.mass.streams.resolve_stream_url(self.protocol_id, media)
+        metadata = create_didl_metadata(
+            media, url, self.mass.streams.stream_url_serves_as_file(url)
+        )
+        device = await self._renderer()
+        try:
+            if device.can_stop:
+                with contextlib.suppress(*RENDERER_ERRORS):
+                    await device.async_stop()
+            await device.async_set_transport_uri(url, media.title or media.uri, metadata)
+            await device.async_wait_for_can_play(10)
+            await device.async_play()
+        except RENDERER_ERRORS as err:
+            raise PlayerCommandFailed(
+                f"{self.display_name}: the receiver did not take the stream: {err}"
+            ) from err
+        self._streaming = True
+        self.set_current_media(uri=url, clear_all=True)
+        self._attr_playback_state = PlaybackState.PLAYING
+        self._attr_elapsed_time = 0
+        self._attr_elapsed_time_last_updated = time.time()
+        self.update_state()
 
     async def play(self) -> None:
-        """Do nothing: the audio protocol of the receiver plays."""
+        """Resume the stream of a second zone; the main zone plays over its audio protocol."""
+        if self._streaming:
+            await self._renderer_command("play", "async_play")
+            self._attr_playback_state = PlaybackState.PLAYING
+            self.update_state()
+
+    async def pause(self) -> None:
+        """Pause the stream of a second zone."""
+        if self._streaming:
+            await self._renderer_command("pause", "async_pause")
+            self._attr_playback_state = PlaybackState.PAUSED
+            self.update_state()
 
     async def stop(self) -> None:
-        """Do nothing: the audio protocol of the receiver plays."""
+        """Stop the stream of a second zone; the zone keeps its power and input."""
+        if self._streaming:
+            with contextlib.suppress(PlayerCommandFailed):
+                await self._renderer_command("stop", "async_stop")
+            self._streaming = False
+            self._attr_playback_state = PlaybackState.IDLE
+            self._attr_current_media = None
+            self.update_state()
 
     # --- lifecycle ---
 
@@ -405,9 +544,19 @@ class DenonZonePlayer(PlayerProtocol):
     def _read_state(self) -> None:
         """Copy the state the denonavr library holds into the reported values."""
         avr = self.avr
-        self._attr_powered = None if avr.power is None else avr.power == "ON"
-        self._attr_volume_level = level_from_db(avr.volume)
-        self._attr_volume_muted = avr.muted
+        if self.zone == ZONE_MAIN:
+            # the main player shows the zones its music plays in
+            zones = [self.receiver.zones[zone] for zone in self._music_zones()]
+            powers = [zone.power for zone in zones]
+            self._attr_powered = (
+                None if all(p is None for p in powers) else any(p == "ON" for p in powers)
+            )
+            self._attr_volume_level = level_from_db(zones[0].volume)
+            self._attr_volume_muted = all(bool(zone.muted) for zone in zones)
+        else:
+            self._attr_powered = None if avr.power is None else avr.power == "ON"
+            self._attr_volume_level = level_from_db(avr.volume)
+            self._attr_volume_muted = avr.muted
         self._attr_source_list = [
             PlayerSource(id=source, name=source, passive=False, is_input=True)
             for source in avr.input_func_list or []
@@ -430,6 +579,28 @@ class DenonZonePlayer(PlayerProtocol):
         """Return the sound settings the receiver reported, as player options."""
         avr = self.avr
         options: list[PlayerOption] = []
+        if len(self.receiver.zones) > 1:
+            choices = (*self.receiver.zones, MUSIC_ALL_ZONES)
+            choice = self._music_zone_choice()
+            options.append(
+                PlayerOption(
+                    key=OPT_MUSIC_ZONE,
+                    name="Music plays in",
+                    type=PlayerOptionType.STRING,
+                    value=choice,
+                    translation_key=OPT_MUSIC_ZONE,
+                    options=[
+                        PlayerOptionEntry(
+                            key=zone,
+                            name=zone,
+                            type=PlayerOptionType.STRING,
+                            value=zone,
+                            translation_key=_choice_key(zone),
+                        )
+                        for zone in choices
+                    ],
+                )
+            )
         if avr.support_tone_control and avr.bass is not None and avr.treble is not None:
             options.append(
                 PlayerOption(
@@ -564,3 +735,140 @@ class DenonZonePlayer(PlayerProtocol):
                     continue
                 found.append(protocol_id)
         return found
+
+    def _zone_stream_input(self) -> str:
+        """
+        Return the input a second zone plays the network stream on.
+
+        The zone setting wins; else the zone's network input, by its name.
+
+        :raises PlayerCommandFailed: When the zone lists no network input.
+        """
+        if picked := self._playback_input():
+            return picked
+        if found := _network_input(self.avr):
+            return found
+        raise PlayerCommandFailed(
+            f"{self.display_name} lists no network input; pick one in the player settings"
+        )
+
+    async def _renderer(self) -> DmrDevice:
+        """Return the receiver's media renderer, found on first use."""
+        if self.receiver.renderer is None:
+            raise PlayerCommandFailed(f"{self.display_name}: no media renderer")
+        try:
+            return await self.receiver.renderer.async_get_device()
+        except RENDERER_ERRORS as err:
+            raise PlayerCommandFailed(
+                f"{self.display_name}: the receiver's media renderer does not answer: {err}"
+            ) from err
+
+    async def _renderer_command(self, description: str, method: str) -> None:
+        """
+        Send a transport command to the receiver's media renderer.
+
+        :param description: What the command does, for the error message.
+        :param method: The name of the DmrDevice method to call.
+        """
+        device = await self._renderer()
+        try:
+            await getattr(device, method)()
+        except RENDERER_ERRORS as err:
+            raise PlayerCommandFailed(f"{self.display_name}: {description} failed: {err}") from err
+
+    async def _read_stream_state(self) -> None:
+        """Read what the renderer plays; the stream ends when the zone leaves the network input."""
+        if self.receiver.renderer is None:
+            return
+        try:
+            device = await self.receiver.renderer.async_get_device()
+            await device.async_update()
+        except RENDERER_ERRORS:
+            return
+        state = device.transport_state
+        if self.avr.input_func != self._zone_stream_input_or_none() or self.avr.power != "ON":
+            # someone switched the zone to another input or off: the stream is not heard
+            self._streaming = False
+            self._attr_playback_state = PlaybackState.IDLE
+        elif state == TransportState.PLAYING:
+            self._attr_playback_state = PlaybackState.PLAYING
+        elif state == TransportState.PAUSED_PLAYBACK:
+            self._attr_playback_state = PlaybackState.PAUSED
+        elif state in (TransportState.STOPPED, TransportState.NO_MEDIA_PRESENT):
+            self._attr_playback_state = PlaybackState.IDLE
+        if device.media_position is not None:
+            self._attr_elapsed_time = float(device.media_position)
+            self._attr_elapsed_time_last_updated = time.time()
+        self.update_state()
+
+    def _zone_stream_input_or_none(self) -> str | None:
+        """Return the input a second zone streams on, or None if it has none."""
+        try:
+            return self._zone_stream_input()
+        except PlayerCommandFailed:
+            return None
+
+    def _listen(self, receiver: DenonReceiver) -> Callable[[], None]:
+        """Listen to the zone; the main player to every zone, as its music may play there."""
+        zones = list(receiver.zones) if self.zone == ZONE_MAIN else [self.zone]
+        removers = [receiver.add_listener(zone, self._on_receiver_changed) for zone in zones]
+
+        def remove() -> None:
+            for remover in removers:
+                remover()
+
+        return remove
+
+    def _music_zone_choice(self) -> str:
+        """Return where the music plays: a zone of the receiver, or all of them."""
+        value = self.get_config_value(CONF_MUSIC_ZONE, ZONE_MAIN)
+        if value == MUSIC_ALL_ZONES or value in self.receiver.zones:
+            return str(value)
+        # a zone no longer controlled falls back to the main zone
+        return ZONE_MAIN
+
+    def _music_zones(self, choice: str | None = None) -> list[str]:
+        """Return the zones a choice plays in, the main zone first."""
+        choice = self._music_zone_choice() if choice is None else choice
+        if choice == MUSIC_ALL_ZONES:
+            return list(self.receiver.zones)
+        return [choice] if choice in self.receiver.zones else [ZONE_MAIN]
+
+    async def _music_on(self, zone: str, select_input: bool = True) -> None:
+        """
+        Switch a zone on and, for music, to the network input.
+
+        The main zone takes the input set for playback, or none: AirPlay switches it itself.
+        A second zone takes its network input.
+        """
+        avr = self.receiver.zones[zone]
+        if zone == ZONE_MAIN or avr.power != "ON":
+            await self._command(f"power on {zone}", avr.async_power_on())
+        if not select_input:
+            return
+        wanted = self._playback_input() if zone == ZONE_MAIN else _network_input(avr)
+        if wanted and avr.input_func != wanted:
+            await self._command(f"select {wanted} in {zone}", avr.async_set_input_func(wanted))
+
+    async def _music_off(self, zone: str) -> None:
+        """Switch a zone off, but only while it plays the network: never end a film."""
+        avr = self.receiver.zones[zone]
+        if _plays_network(avr):
+            await self._command(f"power off {zone}", avr.async_power_off())
+
+    async def _choose_music_zone(self, choice: str) -> None:
+        """Take a new choice of where the music plays; music that plays moves with it."""
+        if choice != MUSIC_ALL_ZONES and choice not in self.receiver.zones:
+            raise PlayerCommandFailed(f"{self.display_name}: unknown zone {choice}")
+        before = self._music_zones()
+        playing = any(_plays_network(self.receiver.zones[zone]) for zone in before)
+        self.mass.config.set_protocol_value(self.protocol_id, CONF_MUSIC_ZONE, choice)
+        after = self._music_zones(choice)
+        if playing:
+            for zone in after:
+                if zone not in before:
+                    await self._music_on(zone)
+            for zone in before:
+                if zone not in after:
+                    await self._music_off(zone)
+        self.refresh()

@@ -28,6 +28,7 @@ from .constants import (
 )
 from .player import DenonZonePlayer
 from .receiver import UNREACHABLE_ERRORS, DenonReceiver
+from .renderer import ReceiverRenderer
 
 
 def protocol_id_for(receiver_id: str, zone: str) -> str:
@@ -152,6 +153,7 @@ class DenonAvrProvider(PlayerProvider):
             await receiver.async_close()
             return
         self._receivers[host] = receiver
+        receiver.renderer = ReceiverRenderer(host, self.mass.http_session, receiver.logger)
         mac = await get_mac_address(host)
         if not is_valid_mac_address(mac):
             mac = None

@@ -24,6 +24,8 @@ from .constants import EXTRA_ZONES, ZONE_MAIN
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from .renderer import ReceiverRenderer
+
 # the errors that mean the receiver can not be reached right now
 UNREACHABLE_ERRORS: tuple[type[Exception], ...] = (
     AvrNetworkError,
@@ -62,6 +64,8 @@ class DenonReceiver:
         add_zones = {zone: None for zone in extra_zones if zone in EXTRA_ZONES}
         self.avr = DenonAVR(host, add_zones=add_zones or None, timeout=timeout)
         self.available = False
+        # the media renderer, the audio path of the second zones; set by the provider
+        self.renderer: ReceiverRenderer | None = None
         self._listeners: dict[str, list[ZoneListener]] = {}
         self._update_lock = asyncio.Lock()
         self._telnet_task: asyncio.Task[None] | None = None

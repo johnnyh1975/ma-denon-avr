@@ -18,11 +18,15 @@ import pytest
 from music_assistant_models.enums import IdentifierType, PlayerFeature, ProtocolRole
 
 from music_assistant.providers.denon_avr.constants import (
+    CONF_MUSIC_ZONE,
     CONF_PLAYBACK_INPUT,
+    MUSIC_ALL_ZONES,
     OPT_BASS,
     OPT_DYNAMIC_EQ,
     OPT_DYNAMIC_VOLUME,
+    OPT_MUSIC_ZONE,
     ZONE_2,
+    ZONE_3,
     ZONE_MAIN,
 )
 from music_assistant.providers.denon_avr.player import DenonZonePlayer
@@ -265,6 +269,9 @@ async def test_volume_and_power_go_to_the_receiver(scenario: Scenario) -> None:
     """Volume, mute and power of the player reach the receiver, not the AirPlay receiver."""
     zone, airplay_receiver, fakes = await _receiver_with_airplay(scenario)
     player_id = _player(zone).player_id
+    # music plays: the receiver switched to AirPlay
+    fakes[ZONE_MAIN].input_func = "AirPlay"
+    zone.refresh()
 
     await scenario.mass.players.cmd_volume_set(player_id, 50)
     await scenario.mass.players.cmd_volume_mute(player_id, True)
@@ -409,6 +416,159 @@ async def test_zone_2_is_a_player_of_its_own_and_airplay_stays_on_the_main_zone(
     fakes[ZONE_2].async_set_input_func.assert_awaited_with("Phono")
     fakes[ZONE_MAIN].async_power_on.assert_not_awaited()
     fakes[ZONE_MAIN].async_set_volume.assert_not_awaited()
+
+
+async def _receiver_with_zones(
+    scenario: Scenario, *zones: str
+) -> tuple[DenonZonePlayer, dict[str, DenonZonePlayer], dict[str, SimpleNamespace]]:
+    """Attach the main zone with AirPlay, and a player for each extra zone."""
+    scenario.arp[AVR_IP] = AVR_MAC
+    denon = await scenario.add_provider("denon_avr")
+    airplay = await scenario.add_provider("airplay")
+    receiver, fakes = _receiver(*zones)
+    extra = {zone: await _register_zone(scenario, denon, receiver, zone) for zone in zones}
+    main = await _register_zone(scenario, denon, receiver)
+    await scenario.register(
+        airplay.protocol("ap_living", "Living Room", role="audio", identifiers=AVR_IDS)
+    )
+    await scenario.advance(30)
+    await scenario.idle()
+    return main, extra, fakes
+
+
+# --- music plays in (the same rule as Denon AVR Plus) ---
+
+
+async def test_music_plays_in_is_offered_only_with_more_zones(scenario: Scenario) -> None:
+    """A receiver with one zone has nothing to choose."""
+    zone, _, _ = await _receiver_with_airplay(scenario)
+    assert OPT_MUSIC_ZONE not in {option.key for option in zone.options}
+
+
+async def test_off_never_ends_a_film(scenario: Scenario) -> None:
+    """Off switches off only zones that play the network; the TV keeps playing."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+
+    await scenario.mass.players.cmd_power(_player(zone).player_id, False)
+    await scenario.idle()
+
+    fakes[ZONE_MAIN].async_power_off.assert_not_awaited()
+    assert fakes[ZONE_MAIN].power == "ON"
+
+
+async def test_music_in_zone_2_follows_the_choice(scenario: Scenario) -> None:
+    """With zone 2 chosen, playback, volume, mute and off go to zone 2; the main zone stays."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    player = _player(main)
+    option = next(option for option in main.options if option.key == OPT_MUSIC_ZONE)
+    assert [entry.value for entry in option.options or []] == [ZONE_MAIN, ZONE_2, MUSIC_ALL_ZONES]
+    assert option.value == ZONE_MAIN
+
+    await main.set_option(OPT_MUSIC_ZONE, ZONE_2)
+    await scenario.idle()
+    assert main.get_config_value(CONF_MUSIC_ZONE) == ZONE_2
+    # zone 2 is in standby: the player shows it, not the main zone with the TV
+    assert player.powered is False
+    assert player.volume_level == 30
+
+    await scenario.play(player.player_id)
+    fakes[ZONE_2].async_power_on.assert_awaited()
+    fakes[ZONE_2].async_set_input_func.assert_awaited_with("HEOS Music")
+    fakes[ZONE_MAIN].async_power_on.assert_not_awaited()
+    fakes[ZONE_MAIN].async_set_input_func.assert_not_awaited()
+    assert fakes[ZONE_MAIN].input_func == "TV Audio"
+
+    await scenario.mass.players.cmd_volume_set(player.player_id, 35)
+    await scenario.mass.players.cmd_volume_mute(player.player_id, True)
+    await scenario.mass.players.cmd_power(player.player_id, False)
+    await scenario.idle()
+    fakes[ZONE_2].async_set_volume.assert_awaited_with(-45.0)
+    fakes[ZONE_2].async_mute.assert_awaited_with(True)
+    fakes[ZONE_2].async_power_off.assert_awaited()
+    fakes[ZONE_MAIN].async_set_volume.assert_not_awaited()
+    fakes[ZONE_MAIN].async_mute.assert_not_awaited()
+    fakes[ZONE_MAIN].async_power_off.assert_not_awaited()
+    # the zone's own player still controls zone 2 alone
+    assert _player(extra[ZONE_2]).powered is False
+
+
+async def test_music_in_all_zones_moves_every_volume_by_as_much(scenario: Scenario) -> None:
+    """With all zones, the main zone gets the level and the others move by the same amount."""
+    main, _, fakes = await _receiver_with_zones(scenario, ZONE_2, ZONE_3)
+    await main.set_option(OPT_MUSIC_ZONE, MUSIC_ALL_ZONES)
+    await scenario.idle()
+
+    await scenario.mass.players.cmd_volume_set(_player(main).player_id, 45)
+    await scenario.idle()
+
+    fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(-35.0)
+    fakes[ZONE_2].async_set_volume.assert_awaited_with(-45.0)
+    fakes[ZONE_3].async_set_volume.assert_awaited_with(-45.0)
+
+
+async def test_a_new_choice_moves_the_music(scenario: Scenario) -> None:
+    """Changing the choice while music plays starts it in the new zone and ends it in the old."""
+    main, _, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    fakes[ZONE_MAIN].input_func = "AirPlay"
+    main.refresh()
+
+    await main.set_option(OPT_MUSIC_ZONE, ZONE_2)
+    await scenario.idle()
+
+    fakes[ZONE_2].async_power_on.assert_awaited()
+    assert fakes[ZONE_2].input_func == "HEOS Music"
+    fakes[ZONE_MAIN].async_power_off.assert_awaited()
+
+
+async def test_a_new_choice_without_music_switches_nothing(scenario: Scenario) -> None:
+    """Without music playing, the choice only changes where the next music goes."""
+    main, _, fakes = await _receiver_with_zones(scenario, ZONE_2)
+
+    await main.set_option(OPT_MUSIC_ZONE, ZONE_2)
+    await scenario.idle()
+
+    fakes[ZONE_2].async_power_on.assert_not_awaited()
+    fakes[ZONE_MAIN].async_power_off.assert_not_awaited()
+
+
+def _fake_renderer() -> SimpleNamespace:
+    """Return a stand-in for the receiver's media renderer (a DmrDevice)."""
+    renderer = SimpleNamespace(can_stop=False, transport_state=None, media_position=None)
+
+    async def play() -> None:
+        renderer.transport_state = "PLAYING"
+
+    renderer.async_set_transport_uri = AsyncMock()
+    renderer.async_wait_for_can_play = AsyncMock()
+    renderer.async_play = AsyncMock(side_effect=play)
+    renderer.async_pause = AsyncMock()
+    renderer.async_stop = AsyncMock()
+    renderer.async_update = AsyncMock()
+    return renderer
+
+
+async def test_zone_2_plays_on_its_own_over_the_renderer(scenario: Scenario) -> None:
+    """Zone 2's own player switches zone 2 to the network and sends the stream to the renderer."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    zone2_id = _player(extra[ZONE_2]).player_id
+
+    await scenario.play(zone2_id)
+
+    fakes[ZONE_2].async_power_on.assert_awaited()
+    assert fakes[ZONE_2].input_func == "HEOS Music"
+    renderer.async_set_transport_uri.assert_awaited()
+    renderer.async_play.assert_awaited()
+    fakes[ZONE_MAIN].async_set_input_func.assert_not_awaited()
+
+    await scenario.mass.players.cmd_stop(zone2_id)
+    await scenario.idle()
+    renderer.async_stop.assert_awaited()
+    # the zone keeps its power and input
+    fakes[ZONE_2].async_power_off.assert_not_awaited()
 
 
 # --- HEOS ---

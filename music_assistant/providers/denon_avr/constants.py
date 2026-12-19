@@ -19,6 +19,9 @@ ACTION_TAKE_OVER_OUTPUTS: Final = "take_over_outputs"
 # stored on the protocol once the outputs were taken over by themselves, so that a user who
 # moves them back later is not overruled
 CONF_OUTPUTS_TAKEN_OVER: Final = "outputs_taken_over"
+# where the receiver's one network stream plays: a zone, or all of them (as in Denon AVR Plus)
+CONF_MUSIC_ZONE: Final = "music_zone"
+MUSIC_ALL_ZONES: Final = "all"
 # the wait after the attach before outputs on another player are looked for: discovery of
 # AirPlay and DLNA runs on its own schedule
 TAKE_OVER_DELAY: Final = 20
@@ -63,6 +66,16 @@ NETWORK_INPUTS: Final = frozenset(
     }
 )
 
+# the inputs a second zone plays the receiver's network stream on, most specific first
+ZONE_STREAM_INPUTS: Final = (
+    "heos music",
+    "online music",
+    "net",
+    "network",
+    "media server",
+    "server",
+)
+
 # player option keys
 OPT_TONE_CONTROL: Final = "tone_control"
 OPT_BASS: Final = "bass"
@@ -74,6 +87,7 @@ OPT_MULTI_EQ: Final = "multi_eq"
 OPT_DIMMER: Final = "dimmer"
 OPT_SLEEP: Final = "sleep"
 OPT_ECO_MODE: Final = "eco_mode"
+OPT_MUSIC_ZONE: Final = "music_zone"
 
 # the sleep timer values the receiver offers in its menu, in minutes (0 = off)
 SLEEP_CHOICES: Final = (0, 15, 30, 60, 90)

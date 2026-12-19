@@ -22,7 +22,7 @@
     },
     "playback_input": {
       "label": "Input to select when Music Assistant starts playback",
-      "description": "The receiver switches to AirPlay or the network input by itself when a stream arrives. Pick an input here only if your receiver does not.",
+      "description": "For the main zone: the receiver switches to AirPlay or the network input by itself when a stream arrives, so pick an input only if yours does not. For Zone 2 and Zone 3: the input the zone plays the receiver's network stream on; automatic picks the zone's network input (HEOS Music, Online Music or NET).",
       "options": {
         "__auto__": "Automatic (the receiver switches)"
       }
@@ -33,6 +33,15 @@
     }
   },
   "player_options": {
+    "music_zone": {
+      "name": "Music plays in",
+      "options": {
+        "main": "Main zone",
+        "zone2": "Zone 2",
+        "zone3": "Zone 3",
+        "all": "All zones"
+      }
+    },
     "tone_control": {
       "name": "Tone control"
     },
