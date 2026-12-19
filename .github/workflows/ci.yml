@@ -33,7 +33,10 @@ jobs:
         working-directory: server
         run: |
           uv venv -p 3.14
-          uv pip install -e ".[test]"
+          # the requirements of every provider, as the server's own CI installs them (the
+          # scenario harness and mypy import other player providers), plus this provider's
+          uv pip install --index-strategy unsafe-best-match -e . ".[test]" -r requirements_all.txt \
+            $(python3 -c "import json; print(' '.join(json.load(open('../music_assistant/providers/denon_avr/manifest.json'))['requirements']))")
       - name: Put the provider into the server
         run: scripts/link_into_ma.sh server
       - name: Server checks on the provider
