@@ -45,7 +45,7 @@ pytest tests/providers/denon_avr
 
 `scripts/run_test_server.sh` sets up its own server copy and data folder (beside an existing
 Music Assistant, which it does not touch) and loads the provider straight from this repository
-in dev mode. It needs only curl: uv, Python 3.14, the AirPlay sender and, on macOS, FFmpeg are
+as one of its own providers. It needs only curl: uv, Python 3.14, the AirPlay sender and, on macOS, FFmpeg are
 fetched into the test folder. No Homebrew, git or admin rights.
 
 ```bash

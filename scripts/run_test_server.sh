@@ -3,7 +3,7 @@
 #
 # It sets up its own copy of music-assistant/server (the commit in MA_SERVER_REF) and its own
 # data folder, so it runs beside an existing Music Assistant without touching it. The server
-# loads the provider straight from this repository (dev mode, --dev-providers-dir).
+# loads the provider straight from this repository, linked in as one of its own providers.
 #
 # Needs only curl and a computer (macOS or Linux) in the receivers' network: uv, Python 3.14
 # and, on macOS, FFmpeg are fetched into the test folder when they are missing. No Homebrew,
@@ -111,8 +111,13 @@ if [[ "${os}" == "Darwin" ]]; then
   echo "macOS may ask whether Terminal may find devices on the local network and whether"
   echo "python may accept incoming connections: allow both, or no receiver is found or plays."
 fi
+# The provider goes in as one of the server's own providers (a link, so a newer state of this
+# repository is used at the next start). As a community provider it would not load: the
+# community catalog installs wheels only, and denonavr needs netifaces, which has none for
+# Python 3.14.
+ln -sfn "${here}/music_assistant/providers/denon_avr" \
+  "${server}/music_assistant/providers/denon_avr"
 cd "${server}"
 PYTHONDEVMODE=1 exec "${py}" -m music_assistant \
   --data-dir "${base}/data" \
-  --dev-providers-dir "${here}/music_assistant/providers" \
   --log-level "${LOG_LEVEL:-info}"
