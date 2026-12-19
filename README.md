@@ -3,7 +3,7 @@
 A [Music Assistant](https://music-assistant.io) player provider that controls Denon and Marantz
 AV receivers next to AirPlay playback.
 
-- **Power, volume, mute, input and sound mode** of the main zone, Zone 2 and Zone 3.
+- **Every zone is a player of its own**: power, volume, mute and input of the main zone, Zone 2 and Zone 3; sound mode on the main zone.
 - **Sound settings as player options** (and so as Home Assistant entities through the Music
   Assistant integration): tone control with bass and treble, Dynamic EQ, Dynamic Volume,
   reference level offset, MultEQ; with telnet also display dimmer, sleep timer and ECO mode.

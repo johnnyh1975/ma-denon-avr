@@ -7,7 +7,7 @@ renderer, or over a Sendspin bridge that rides on AirPlay.
 
 ## One player per zone
 
-Every zone is one `DenonZonePlayer`, a protocol in the role `CONTROL`. It reports the receiver's
+Every zone is one `DenonZonePlayer`. It reports the receiver's
 IP address, its MAC address (which the players controller also resolves by ARP) and its zone
 (`main`, `zone2`, `zone3`). The players controller puts the protocols of the receiver on the
 player of its main zone, because AirPlay and DLNA report no zone:
@@ -17,8 +17,14 @@ player of its main zone, because AirPlay and DLNA report no zone:
 | this provider, main zone | control, stands for the receiver | the receiver's player |
 | AirPlay, DLNA | audio | the main zone's player (matched by MAC) |
 | Sendspin bridge | audio, rides on AirPlay | the player of the AirPlay receiver |
-| this provider, zone 2/3 | control | a player of its own, without audio |
+| this provider, zone 2/3 | native, stands for its zone | a player of its own (power, volume, input) |
 | HEOS | native, stands for the receiver | a player of its own |
+
+The main zone is a `CONTROL` protocol: the receiver's player plays over its AirPlay or DLNA
+output. Zone 2 and Zone 3 have no audio protocol of their own; as control protocols their players
+would count as unreachable and take no command, so they attach as `NATIVE` protocols without
+`PLAY_MEDIA`. They are shown by default; a zone the receiver does not have reports no power state
+and is left out.
 
 `default_output_protocol_domain` is `airplay`, so playback goes over AirPlay unless the user picks
 another output. Volume, mute and power go to this protocol, so the receiver's own level is the

@@ -10,7 +10,7 @@
     },
     "extra_zones": {
       "label": "Additional zones",
-      "description": "Zone 2 and Zone 3 become players of their own that you can switch on, set the volume of and select an input for. The receiver streams from the network to the main zone only, so these zones can not play from Music Assistant themselves.",
+      "description": "Zone 2 and Zone 3 are players of their own, each with power, volume and input, next to the main zone. A zone the receiver does not have is left out. Untick a zone to hide its player.",
       "options": {
         "Zone2": "Zone 2",
         "Zone3": "Zone 3"

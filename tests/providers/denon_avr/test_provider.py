@@ -50,14 +50,15 @@ async def _setup(receiver: DenonReceiver) -> None:
     zones = {"Main": _fake_zone()}
     for zone in receiver.avr.zones:
         if zone != "Main":
-            zones[zone] = _fake_zone()
+            # this receiver has a Zone 2, but no Zone 3: that one reports nothing
+            zones[zone] = _fake_zone(power="STANDBY" if zone == "Zone2" else None)
     zones["Main"].zones = zones
     receiver.avr = zones["Main"]
     receiver.available = True
 
 
 async def test_receivers_from_ssdp_and_settings_register_one_protocol_per_zone() -> None:
-    """Each receiver that answers gets a protocol per zone; one that is off is left for later."""
+    """Each receiver that answers gets a protocol per zone it has; one that is off waits."""
     provider, mass = _provider(**{CONF_MANUAL_IPS: ["192.168.1.99"], CONF_EXTRA_ZONES: ["Zone2"]})
     with (
         patch.object(

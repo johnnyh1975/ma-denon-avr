@@ -24,6 +24,7 @@ from .constants import (
     REDISCOVERY_INTERVAL,
     ZONE_2,
     ZONE_3,
+    ZONE_MAIN,
 )
 from .player import DenonZonePlayer
 from .receiver import UNREACHABLE_ERRORS, DenonReceiver
@@ -70,7 +71,7 @@ class DenonAvrProvider(PlayerProvider):
             ConfigEntry(
                 key=CONF_EXTRA_ZONES,
                 type=ConfigEntryType.STRING,
-                default_value=[],
+                default_value=[ZONE_2, ZONE_3],
                 required=False,
                 multi_value=True,
                 options=[
@@ -158,7 +159,10 @@ class DenonAvrProvider(PlayerProvider):
         self.logger.info(
             "Found %s %s at %s (%s)", receiver.manufacturer, receiver.model, host, receiver.name
         )
-        for zone in receiver.zones:
+        for zone, zone_avr in receiver.zones.items():
+            if zone != ZONE_MAIN and zone_avr.power is None:
+                # the receiver reports no state for a zone it does not have
+                continue
             protocol_id = protocol_id_for(receiver_id, zone)
             if (existing := self.get_protocol(protocol_id)) is not None:
                 # the receiver came back: hand the protocol the new connection

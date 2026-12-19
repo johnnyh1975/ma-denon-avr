@@ -388,11 +388,27 @@ async def test_zone_2_is_a_player_of_its_own_and_airplay_stays_on_the_main_zone(
     assert _player(zone2) is not _player(main)
     assert _player(zone2).name == "Living Room Zone 2"
     assert PlayerFeature.SELECT_SOUND_MODE not in zone2.supported_features
+    # a zone is shown as a player you can use, with its own state
+    zone2_state = scenario.player(_player(zone2).player_id)
+    assert zone2_state is not None
+    assert zone2_state.available is True
+    assert zone2_state.powered is False
+    assert zone2_state.volume_level == 30
+    assert [visible.name for visible in scenario.visible_players()] == [
+        "Living Room",
+        "Living Room Zone 2",
+    ]
 
-    await scenario.mass.players.cmd_power(_player(zone2).player_id, True)
+    zone2_id = _player(zone2).player_id
+    await scenario.mass.players.cmd_power(zone2_id, True)
+    await scenario.mass.players.cmd_volume_set(zone2_id, 35)
+    await scenario.mass.players.select_source(zone2_id, "Phono")
     await scenario.idle()
     fakes[ZONE_2].async_power_on.assert_awaited()
+    fakes[ZONE_2].async_set_volume.assert_awaited_with(-45.0)
+    fakes[ZONE_2].async_set_input_func.assert_awaited_with("Phono")
     fakes[ZONE_MAIN].async_power_on.assert_not_awaited()
+    fakes[ZONE_MAIN].async_set_volume.assert_not_awaited()
 
 
 # --- HEOS ---

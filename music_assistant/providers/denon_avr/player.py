@@ -146,6 +146,11 @@ class DenonZonePlayer(PlayerProtocol):
         self._remove_listener = receiver.add_listener(zone, self._on_receiver_changed)
         self._playback_pending = False
         is_main = zone == ZONE_MAIN
+        # The main zone controls the player of the receiver's AirPlay and DLNA output, so it
+        # is a control protocol. Zone 2 and 3 have no audio protocol of their own: as control
+        # protocols their players would count as unreachable and take no command. They stand
+        # for their zone as its native protocol instead, a player of power, volume and input.
+        self._attr_role = ProtocolRole.CONTROL if is_main else ProtocolRole.NATIVE
         name = receiver.name if is_main else f"{receiver.name} {zone.replace('Zone', 'Zone ')}"
         self._attr_name = name
         self._attr_device_info = DeviceInfo(
