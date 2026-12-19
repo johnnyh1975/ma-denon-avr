@@ -680,7 +680,7 @@ async def test_zone_2_plays_on_its_own_over_the_renderer(scenario: Scenario) -> 
 
 async def test_the_heos_player_is_switched_off_once(scenario: Scenario) -> None:
     """
-    The receiver's HEOS player is switched off once; switched on again, it stays on.
+    After the take-over, the receiver's HEOS player is switched off once; on again, it stays on.
 
     HEOS and this provider both stand for the receiver and rank the same, so the players
     controller keeps them apart. Playback goes over AirPlay on the receiver's player, so the
@@ -688,6 +688,7 @@ async def test_the_heos_player_is_switched_off_once(scenario: Scenario) -> None:
     Home Assistant). A user with HEOS groups switches it on again, and it still plays.
     """
     zone, airplay_receiver, _ = await _receiver_with_airplay(scenario)
+    await zone.handle_config_action("take_over_outputs")
     # HEOS finds the receiver later than this provider
     heos = await scenario.add_provider("heos")
     heos_player = heos.protocol(
@@ -729,12 +730,12 @@ async def test_the_heos_player_is_switched_off_once(scenario: Scenario) -> None:
 
 async def test_outputs_on_the_heos_player_move_to_the_receiver(scenario: Scenario) -> None:
     """
-    An install that had HEOS before: AirPlay and its Sendspin bridge move to the receiver.
+    An install that had HEOS before: AirPlay and its Sendspin bridge move only on request.
 
-    HEOS and AirPlay were one player before the provider was added. Once the receiver is
-    found, its AirPlay output (with the bridge riding on it) moves to the receiver's
-    player, and the HEOS player stays and still plays over HEOS. That happens once: an
-    output the user moves back later stays where the user put it.
+    HEOS and AirPlay were one player before the provider was added. Nothing changes by
+    itself; the action in the player settings moves the AirPlay output (with the bridge
+    riding on it) to the receiver's player and switches the HEOS player off. That happens
+    once: an output the user moves back later stays where the user put it.
     """
     scenario.arp[AVR_IP] = AVR_MAC
     heos = await scenario.add_provider("heos")
@@ -761,11 +762,14 @@ async def test_outputs_on_the_heos_player_move_to_the_receiver(scenario: Scenari
     denon = await scenario.add_provider("denon_avr")
     receiver, _ = _receiver()
     zone = await _register_zone(scenario, denon, receiver)
-    # until then the receiver's player has no output of its own
-    assert airplay_receiver.player is not zone.player
+    # nothing moves by itself
     await scenario.advance(30)
     await scenario.idle()
+    assert airplay_receiver.player is heos_player.player
+    assert _enabled(scenario, heos_id) is True
 
+    await zone.handle_config_action("take_over_outputs")
+    await scenario.idle()
     player = _player(zone)
     assert airplay_receiver.player is player
     assert bridge.player is player
@@ -812,7 +816,7 @@ async def test_airplay_with_another_mac_moves_by_its_ip_address(scenario: Scenar
     denon = await scenario.add_provider("denon_avr")
     receiver, _ = _receiver()
     zone = await _register_zone(scenario, denon, receiver)
-    await scenario.advance(30)
+    await zone.handle_config_action("take_over_outputs")
     await scenario.idle()
 
     assert airplay_receiver.player is _player(zone)

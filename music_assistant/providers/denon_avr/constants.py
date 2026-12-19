@@ -27,7 +27,6 @@ DLNA_DOMAIN: Final = "dlna"
 CONF_MUSIC_ZONE: Final = "music_zone"
 # the wait after the attach before outputs on another player are looked for: discovery of
 # AirPlay and DLNA runs on its own schedule
-TAKE_OVER_DELAY: Final = 20
 # a zone taken out of the group goes off after this many seconds, unless it plays on
 RELEASE_DELAY: Final = 8
 

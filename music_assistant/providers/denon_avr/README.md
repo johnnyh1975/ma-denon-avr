@@ -19,7 +19,7 @@ player of its main zone, because AirPlay and DLNA report no zone:
 | AirPlay, DLNA | audio | the main zone's player (matched by MAC) |
 | Sendspin bridge | audio, rides on AirPlay | the player of the AirPlay receiver |
 | this provider, zone 2/3 | native, stands for its zone | a player of its own (power, volume, input, playback) |
-| HEOS | native, stands for the receiver | a player of its own, switched off once |
+| HEOS | native, stands for the receiver | a player of its own (switched off only on request) |
 
 The main zone is a `CONTROL` protocol: the receiver's player plays over its AirPlay or DLNA
 output. Zone 2 and Zone 3 have no audio protocol of their own; as control protocols their players
@@ -110,17 +110,14 @@ synced.
 
 HEOS and this provider both stand for the receiver and rank the same (`NATIVE_PRIORITY`), so the
 controller never puts them on one player. In an install that had HEOS before this provider,
-AirPlay and DLNA of the receiver already sit on the HEOS player. Once, 20 seconds after the main
-zone is attached for the first time, the protocol moves them to its own player with the public
-`unlink_protocol` and `merge_players` commands; a Sendspin bridge on AirPlay moves along. It
-stores that it did, so an output the user moves back stays there. The action "Move AirPlay and
-DLNA of this receiver here" in the player settings does the same on demand.
-
-After that the receiver's HEOS player (found by the receiver's IP address) would only be a second
-player of the same receiver, so it is switched off once, as Denon AVR Plus does in Home Assistant.
-That also happens when HEOS finds the receiver later. Other HEOS devices are not touched, and a
-HEOS player that still carries outputs of other providers is left alone. Whoever uses HEOS groups
-switches the player on again in its settings; it stays on then and plays as before.
+AirPlay and DLNA of the receiver already sit on the HEOS player. Nothing changes by itself, so
+users of the HEOS provider are not surprised. The action "Take over from the HEOS player" in the
+player settings moves AirPlay and DLNA to this player with the public `unlink_protocol` and
+`merge_players` commands (a Sendspin bridge on AirPlay moves along), and then switches the
+receiver's HEOS player (found by its IP address) off once, as it would only be a second player of
+the same receiver. If HEOS finds the receiver later, it is switched off then. Other HEOS devices
+are not touched, and a HEOS player that still carries outputs of other providers is left alone.
+Whoever uses HEOS groups switches the player on again in its settings; it stays on then.
 
 ## Connection: HTTP, not telnet
 

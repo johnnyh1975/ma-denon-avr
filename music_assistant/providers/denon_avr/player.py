@@ -82,7 +82,6 @@ from .constants import (
     POLL_INTERVAL_TELNET,
     RELEASE_DELAY,
     SLEEP_CHOICES,
-    TAKE_OVER_DELAY,
     TAKEN_OVER_LEAVE,
     TAKEN_OVER_LISTEN,
     VOLUME_MAX_LEVEL,
@@ -397,7 +396,6 @@ class DenonZonePlayer(PlayerProtocol):
                         category="receiver",
                         type=ConfigEntryType.ACTION,
                         action=ACTION_TAKE_OVER_OUTPUTS,
-                        advanced=True,
                     ),
                     # kept by the provider itself; declared so the stored values are read back
                     ConfigEntry(
@@ -430,10 +428,18 @@ class DenonZonePlayer(PlayerProtocol):
     async def handle_config_action(
         self, action: str
     ) -> list[ConfigEntry] | ConfigActionResult | None:
-        """Move the receiver's AirPlay and DLNA outputs from another player to this one."""
+        """
+        Take over from the receiver's HEOS player, when the user asks for it.
+
+        The receiver's AirPlay and DLNA outputs move to this player and the HEOS player is
+        switched off once. Nothing of this happens by itself, so an install that uses the
+        HEOS provider is not changed behind the user's back.
+        """
         if action != ACTION_TAKE_OVER_OUTPUTS:
             return await super().handle_config_action(action)
         moved = await self.take_over_audio_outputs()
+        self.mass.config.set_protocol_value(self.protocol_id, CONF_OUTPUTS_TAKEN_OVER, True)
+        await self._disable_heos_player_once()
         return ConfigActionResult(
             translation_key="outputs_taken_over" if moved else "no_outputs_to_take_over",
             translation_args=[moved],
@@ -690,16 +696,9 @@ class DenonZonePlayer(PlayerProtocol):
         self._remove_player_listener = self.mass.subscribe(
             self._on_player_updated, EventType.PLAYER_UPDATED, player.player_id
         )
-        if self.zone == ZONE_MAIN and not self.get_config_value(CONF_OUTPUTS_TAKEN_OVER, False):
-            self.mass.call_later(
-                TAKE_OVER_DELAY,
-                self._take_over_once,
-                task_id=f"{self.protocol_id}_take_over_outputs",
-            )
 
     def cancel_timers(self) -> None:
         """Call off the delayed work of this zone: the provider unloads."""
-        self.mass.cancel_timer(f"{self.protocol_id}_take_over_outputs")
         for zone in self.receiver.zones:
             self.mass.cancel_timer(f"{self.protocol_id}_release_{zone}")
 
@@ -1062,22 +1061,6 @@ class DenonZonePlayer(PlayerProtocol):
         if not isinstance(value, str) or value == PLAYBACK_INPUT_AUTO:
             return None
         return value or None
-
-    async def _take_over_once(self) -> None:
-        """Take the outputs over by themselves once, the first time the receiver is found."""
-        if self.player is None:
-            return
-        try:
-            await self.take_over_audio_outputs()
-        except Exception as err:  # noqa: BLE001 - a refused merge must not break the protocol
-            self.provider.logger.warning(
-                "Could not move the AirPlay output of %s to its player: %s. Merge the "
-                "players by hand in the player settings.",
-                self.display_name,
-                err,
-            )
-        self.mass.config.set_protocol_value(self.protocol_id, CONF_OUTPUTS_TAKEN_OVER, True)
-        await self._disable_heos_player_once()
 
     def _ip_addresses(self, protocol: PlayerProtocol) -> set[str]:
         """Return the IP addresses a protocol knows of its device."""

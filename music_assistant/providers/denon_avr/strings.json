@@ -32,8 +32,8 @@
       }
     },
     "take_over_outputs": {
-      "label": "Move AirPlay and DLNA of this receiver here",
-      "description": "If the receiver's AirPlay or DLNA output sits on another player (for example its HEOS player), move it to this player. The other player stays and keeps playing over HEOS."
+      "label": "Take over from the HEOS player",
+      "description": "Moves the receiver's AirPlay and DLNA output from its HEOS player (or another player) to this player, and switches the HEOS player off. Nothing happens by itself: use this once if you want this player instead of the HEOS player. You can switch the HEOS player on again in its settings, for HEOS groups."
     },
     "leave_action": {
       "label": "When this zone stops playing along",
@@ -121,7 +121,7 @@
     "description": "Control Denon and Marantz AV receivers: power, volume, input, sound mode and sound settings, next to AirPlay playback."
   },
   "config_actions": {
-    "outputs_taken_over": "Moved {0} output(s) of the receiver to this player.",
-    "no_outputs_to_take_over": "No AirPlay or DLNA output of this receiver is on another player."
+    "outputs_taken_over": "Moved {0} output(s) of the receiver to this player. A HEOS player of the receiver is switched off; switch it on again in its settings to use HEOS groups.",
+    "no_outputs_to_take_over": "No AirPlay or DLNA output of this receiver is on another player. A HEOS player of the receiver is switched off; switch it on again in its settings to use HEOS groups."
   }
 }

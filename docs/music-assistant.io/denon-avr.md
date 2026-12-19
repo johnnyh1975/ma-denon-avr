@@ -34,7 +34,7 @@ The receiver's AirPlay (and DLNA) output is linked to the receiver's player auto
 
 The receiver plays one network stream at a time. With **Music plays in** set to Zone 2, playing to the receiver switches Zone 2 on and to its network input, and the volume slider sets Zone 2. A zone's own player sends its stream to the receiver's media renderer instead; that also ends anything else the receiver played from the network.
 
-If the receiver was already in Music Assistant through the `HEOS` provider, its AirPlay output is moved to this provider's player once, and the receiver's HEOS player is switched off. Switch it on again in its settings if you use HEOS groups.
+If the receiver is already in Music Assistant through the `HEOS` provider, nothing changes by itself. To use this provider's player instead, open its settings and use "Take over from the HEOS player": the receiver's AirPlay output moves to this player and the HEOS player is switched off. Switch it on again in its settings if you use HEOS groups.
 
 ## Settings
 
