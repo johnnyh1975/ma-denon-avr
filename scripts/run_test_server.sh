@@ -71,10 +71,14 @@ for manifest in manifests:
 print(" ".join(dict.fromkeys(reqs)))
 EOF
 )"
-echo "Installing the server and its players ..."
+echo "Installing the server and its players (the first time 5 to 15 minutes) ..."
 export URLLIB3_NO_OVERRIDE=1
+# The server pins aiolibdatachannel (remote access only) to a git commit, which needs OpenSSL
+# headers to build; the released wheel is enough for a test server.
+overrides="${base}/overrides.txt"
+echo "aiolibdatachannel==2026.12.18" > "${overrides}"
 # shellcheck disable=SC2086 # one argument per requirement
-VIRTUAL_ENV="${server}/.venv" uv pip install -q -e "${server}" ${requirements}
+VIRTUAL_ENV="${server}/.venv" uv pip install -q --override "${overrides}" -e "${server}" ${requirements}
 
 # the AirPlay sender, a binary the server does not ship in its source
 if ! ls "${server}"/music_assistant/providers/airplay/bin/cliairplay-* >/dev/null 2>&1; then
