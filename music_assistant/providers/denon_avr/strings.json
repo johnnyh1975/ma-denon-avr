@@ -30,6 +30,27 @@
     "take_over_outputs": {
       "label": "Move AirPlay and DLNA of this receiver here",
       "description": "If the receiver's AirPlay or DLNA output sits on another player (for example its HEOS player), move it to this player. The other player stays and keeps playing over HEOS."
+    },
+    "leave_action": {
+      "label": "When this zone leaves the music",
+      "description": "What the zone does when it no longer plays Music Assistant's music: taken out of a group, or another zone of the receiver starts music of its own (the receiver has one network stream). Only a zone that still plays the network is touched; a film is never ended.",
+      "options": {
+        "off": "Switch off",
+        "input": "Switch to another input",
+        "keep": "Leave it as it is"
+      }
+    },
+    "leave_input": {
+      "label": "Input to switch to",
+      "description": "The input the zone switches to when it leaves the music. Only inputs that do not use the network are listed."
+    },
+    "on_taken_over": {
+      "label": "When the receiver's player takes the network",
+      "description": "The receiver has one network stream. When the receiver's player starts music while this zone plays its own, this zone either hears the new music (and shows synced to the receiver's player) or leaves the music as set above.",
+      "options": {
+        "listen": "Hear the new music",
+        "leave": "Leave the music"
+      }
     }
   },
   "player_options": {

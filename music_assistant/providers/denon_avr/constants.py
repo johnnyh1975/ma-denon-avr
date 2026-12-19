@@ -67,6 +67,17 @@ NETWORK_INPUTS: Final = frozenset(
     }
 )
 
+# what a zone does when it leaves the music: taken out of a group, or another zone plays alone
+CONF_LEAVE_ACTION: Final = "leave_action"
+LEAVE_OFF: Final = "off"
+LEAVE_INPUT: Final = "input"
+LEAVE_KEEP: Final = "keep"
+CONF_LEAVE_INPUT: Final = "leave_input"
+# what a second zone does when the receiver's player takes the network stream from it
+CONF_ON_TAKEN_OVER: Final = "on_taken_over"
+TAKEN_OVER_LISTEN: Final = "listen"
+TAKEN_OVER_LEAVE: Final = "leave"
+
 # the input of a second zone that plays whatever the main zone plays
 ZONE_FOLLOWS_MAIN: Final = "source"
 

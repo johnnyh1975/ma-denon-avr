@@ -41,7 +41,12 @@ from music_assistant_models.player import (
     PlayerSource,
 )
 
-from music_assistant.constants import CONF_ENABLED, MAIN_ZONE, PlaybackMethod
+from music_assistant.constants import (
+    CONF_ENABLED,
+    MAIN_ZONE,
+    PlaybackMethod,
+    create_sample_rates_config_entry,
+)
 from music_assistant.helpers.upnp import create_didl_metadata
 from music_assistant.helpers.util import is_valid_mac_address, normalize_mac_for_matching
 from music_assistant.models.player_protocol import PlayerProtocol
@@ -49,11 +54,17 @@ from music_assistant.models.player_protocol import PlayerProtocol
 from .constants import (
     ACTION_TAKE_OVER_OUTPUTS,
     CONF_HEOS_PLAYER_DISABLED,
+    CONF_LEAVE_ACTION,
+    CONF_LEAVE_INPUT,
     CONF_MUSIC_ZONE,
+    CONF_ON_TAKEN_OVER,
     CONF_OUTPUTS_TAKEN_OVER,
     CONF_PLAYBACK_INPUT,
     DLNA_DOMAIN,
     HEOS_DOMAIN,
+    LEAVE_INPUT,
+    LEAVE_KEEP,
+    LEAVE_OFF,
     MUSIC_ALL_ZONES,
     NETWORK_INPUTS,
     OPT_BASS,
@@ -73,6 +84,8 @@ from .constants import (
     RELEASE_DELAY,
     SLEEP_CHOICES,
     TAKE_OVER_DELAY,
+    TAKEN_OVER_LEAVE,
+    TAKEN_OVER_LISTEN,
     VOLUME_MAX_LEVEL,
     ZONE_FOLLOWS_MAIN,
     ZONE_IDENTIFIERS,
@@ -376,6 +389,7 @@ class DenonZonePlayer(PlayerProtocol):
                     *(ConfigValueOption(title=f"{source}", value=source) for source in inputs),
                 ],
             ),
+            *self._zone_config_entries(inputs),
             *(
                 [
                     ConfigEntry(
@@ -498,7 +512,7 @@ class DenonZonePlayer(PlayerProtocol):
         if self.zone == ZONE_MAIN:
             for zone, protocol in self.receiver.protocols.items():
                 if zone != ZONE_MAIN:
-                    await protocol.give_up_stream()
+                    await protocol.give_up_stream(taken_over=True)
         self._playback_pending = True
         try:
             yield
@@ -544,9 +558,11 @@ class DenonZonePlayer(PlayerProtocol):
                 if here is None or change is None:
                     continue
                 wanted = max(0, min(100, here + change))
-            await self._command(
-                f"volume {zone}", avr.async_set_volume(db_from_level(wanted, VOLUME_MAX_LEVEL))
-            )
+            volume_db = db_from_level(wanted, VOLUME_MAX_LEVEL)
+            if zone != ZONE_MAIN:
+                # Zone 2 and 3 take whole dB only and ignore a half step without a word
+                volume_db = float(round(volume_db))
+            await self._command(f"volume {zone}", avr.async_set_volume(volume_db))
 
     async def volume_mute(self, muted: bool) -> None:
         """Mute or unmute the zone; on the main player the zones the music plays in."""
@@ -714,12 +730,15 @@ class DenonZonePlayer(PlayerProtocol):
             )
         self.refresh()
 
-    async def give_up_stream(self) -> None:
+    async def give_up_stream(self, taken_over: bool = False) -> None:
         """
         End the music of this second zone: another zone takes the receiver's network stream.
 
         Its queue is stopped too, or Music Assistant would restart it as a lost stream and
         take the stream back.
+
+        :param taken_over: The receiver's player starts music of its own: the zone hears
+            it, or leaves the music, as set for the zone.
         """
         if not self._streaming:
             return
@@ -730,6 +749,28 @@ class DenonZonePlayer(PlayerProtocol):
         self._attr_playback_state = PlaybackState.IDLE
         self._attr_current_media = None
         self.update_state()
+        if taken_over and (
+            self.get_config_value(CONF_ON_TAKEN_OVER, TAKEN_OVER_LISTEN) == TAKEN_OVER_LEAVE
+        ):
+            await self.leave_music()
+
+    async def leave_music(self) -> None:
+        """
+        Leave Music Assistant's music as set for this zone: off, another input, or as is.
+
+        Only a zone that still plays the network is touched: a film never ends.
+        """
+        if not _plays_network(self.avr, self.receiver.zones[ZONE_MAIN]):
+            return
+        action = self.get_config_value(CONF_LEAVE_ACTION, LEAVE_OFF)
+        if action == LEAVE_KEEP:
+            return
+        wanted = str(self.get_config_value(CONF_LEAVE_INPUT, "") or "")
+        if action == LEAVE_INPUT and wanted in (self.avr.input_func_list or []):
+            await self._command(f"select {wanted}", self.avr.async_set_input_func(wanted))
+        else:
+            await self._command("power off", self.avr.async_power_off())
+        self.refresh()
 
     def has_music(self) -> bool:
         """
@@ -748,6 +789,67 @@ class DenonZonePlayer(PlayerProtocol):
             and player.active_output_protocol is not None
             and player.playback_state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
         )
+
+    def _zone_config_entries(self, inputs: list[str]) -> list[ConfigEntry]:
+        """
+        Return the settings for what this zone does around the receiver's one stream.
+
+        Like Yamaha MusicCast: a zone that leaves the music switches off, to an input of
+        its own, or stays as it is; a second zone also picks whether it hears music the
+        receiver's player starts. A second zone streams to the renderer, so it takes a
+        sample rate.
+
+        :param inputs: The inputs of the zone.
+        """
+        if len(self.receiver.zones) < 2:
+            return []
+        own_inputs = [
+            source
+            for source in inputs
+            if source.lower() not in NETWORK_INPUTS and source.lower() != ZONE_FOLLOWS_MAIN
+        ]
+        leave_options = [ConfigValueOption(value=LEAVE_OFF)]
+        if own_inputs:
+            leave_options.append(ConfigValueOption(value=LEAVE_INPUT))
+        leave_options.append(ConfigValueOption(value=LEAVE_KEEP))
+        entries = [
+            ConfigEntry(
+                key=CONF_LEAVE_ACTION,
+                type=ConfigEntryType.STRING,
+                default_value=LEAVE_OFF,
+                options=leave_options,
+                advanced=True,
+            ),
+        ]
+        if own_inputs:
+            entries.append(
+                ConfigEntry(
+                    key=CONF_LEAVE_INPUT,
+                    type=ConfigEntryType.STRING,
+                    default_value=own_inputs[0],
+                    options=[
+                        ConfigValueOption(title=source, value=source) for source in own_inputs
+                    ],
+                    depends_on=CONF_LEAVE_ACTION,
+                    depends_on_value=LEAVE_INPUT,
+                    advanced=True,
+                )
+            )
+        if self.zone != ZONE_MAIN:
+            entries += [
+                ConfigEntry(
+                    key=CONF_ON_TAKEN_OVER,
+                    type=ConfigEntryType.STRING,
+                    default_value=TAKEN_OVER_LISTEN,
+                    options=[
+                        ConfigValueOption(value=TAKEN_OVER_LISTEN),
+                        ConfigValueOption(value=TAKEN_OVER_LEAVE),
+                    ],
+                    advanced=True,
+                ),
+                create_sample_rates_config_entry(max_sample_rate=192000, max_bit_depth=24),
+            ]
+        return entries
 
     def _polls_receiver(self) -> bool:
         """Return whether this zone reads the receiver's state for every zone."""
@@ -1093,7 +1195,7 @@ class DenonZonePlayer(PlayerProtocol):
         protocol = self.receiver.protocols.get(zone)
         if zone not in self._released or protocol is None or protocol.has_music():
             return
-        await self._music_off(zone)
+        await protocol.leave_music()
         self.refresh()
 
     async def _stop_receiver_music(self) -> None:
@@ -1108,17 +1210,14 @@ class DenonZonePlayer(PlayerProtocol):
 
     async def _others_off_network(self) -> None:
         """
-        Switch off the other zones that play the network: this zone plays alone.
+        Let the other zones that play the network leave the music: this zone plays alone.
 
         They would hear its stream too, as the receiver has one; zones on another input,
         such as the TV, are not touched.
         """
-        main = self.receiver.protocols.get(ZONE_MAIN)
-        if main is None:
-            return
-        for zone in self.receiver.zones:
+        for zone, protocol in list(self.receiver.protocols.items()):
             if zone != self.zone and zone not in self._grouped:
-                await main._music_off(zone)
+                await protocol.leave_music()
 
     def _zone_stream_input_or_none(self) -> str | None:
         """Return the input a second zone streams on, or None if it has none."""
@@ -1192,7 +1291,10 @@ class DenonZonePlayer(PlayerProtocol):
                     await self._music_on(zone)
             for zone in before:
                 if zone not in after:
-                    await self._music_off(zone)
+                    if protocol := self.receiver.protocols.get(zone):
+                        await protocol.leave_music()
+                    else:
+                        await self._music_off(zone)
         self.refresh()
 
     def _heos_players(self) -> list[Player]:

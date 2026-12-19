@@ -25,13 +25,18 @@ from music_assistant_models.enums import (
 
 from music_assistant.constants import CONF_PLAYERS
 from music_assistant.providers.denon_avr.constants import (
+    CONF_LEAVE_ACTION,
+    CONF_LEAVE_INPUT,
     CONF_MUSIC_ZONE,
+    CONF_ON_TAKEN_OVER,
     CONF_PLAYBACK_INPUT,
+    LEAVE_INPUT,
     MUSIC_ALL_ZONES,
     OPT_BASS,
     OPT_DYNAMIC_EQ,
     OPT_DYNAMIC_VOLUME,
     OPT_MUSIC_ZONE,
+    TAKEN_OVER_LEAVE,
     ZONE_2,
     ZONE_3,
     ZONE_MAIN,
@@ -995,3 +1000,49 @@ async def test_a_zone_pauses_by_stopping_its_stream(scenario: Scenario) -> None:
     assert extra[ZONE_2].stops_on_pause is True
     assert main.stops_on_pause is False
     assert main.trusts_reported_source is True
+
+
+async def test_a_zone_leaving_the_music_switches_to_its_input(scenario: Scenario) -> None:
+    """Set to another input, a zone taken out of the group goes there instead of off."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    player = _player(main)
+    zone_player = _player(extra[ZONE_2])
+    entries = {entry.key: entry for entry in await extra[ZONE_2].get_config_entries()}
+    assert CONF_LEAVE_ACTION in entries
+    assert "HEOS Music" not in [option.value for option in entries[CONF_LEAVE_INPUT].options]
+    await scenario.mass.config.save_protocol_config(
+        extra[ZONE_2].protocol_id, {CONF_LEAVE_ACTION: LEAVE_INPUT, CONF_LEAVE_INPUT: "Phono"}
+    )
+    await scenario.play(player.player_id)
+    await scenario.mass.players.cmd_group(zone_player.player_id, player.player_id)
+    await scenario.idle()
+
+    await scenario.mass.players.cmd_ungroup(zone_player.player_id)
+    await scenario.advance(20)
+    await scenario.idle()
+
+    fakes[ZONE_2].async_power_off.assert_not_awaited()
+    assert fakes[ZONE_2].input_func == "Phono"
+
+
+async def test_a_zone_set_to_leave_goes_off_when_the_receiver_takes_over(
+    scenario: Scenario,
+) -> None:
+    """Set to leave, a zone whose stream the receiver's player takes switches off."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    await scenario.mass.config.save_protocol_config(
+        extra[ZONE_2].protocol_id, {CONF_ON_TAKEN_OVER: TAKEN_OVER_LEAVE}
+    )
+    zone_player = _player(extra[ZONE_2])
+    await scenario.play(zone_player.player_id)
+
+    await scenario.play(_player(main).player_id)
+    await scenario.advance(30)
+    await scenario.idle()
+
+    fakes[ZONE_2].async_power_off.assert_awaited()
+    assert zone_player.synced_to is None

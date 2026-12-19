@@ -77,6 +77,16 @@ so switching the receiver to the TV while Music Assistant plays ends its queue a
 A second zone on "Source" plays what the main zone plays: while that is the network, it shows
 synced to the receiver's player too.
 
+Settings per zone (advanced, offered with more than one zone), modelled on Yamaha MusicCast:
+
+- **When this zone leaves the music**: switch off (default), switch to another input (only inputs
+  that do not use the network are offered), or leave it as it is. Used when a zone is taken out
+  of a group, when another zone starts music of its own, and when "Music plays in" moves away.
+  Only a zone that still plays the network is touched.
+- **When the receiver's player takes the network** (Zone 2/3): hear the new music (default, the
+  zone shows synced) or leave the music as set above.
+- **Sample rate** (Zone 2/3), as for DLNA players: the zones stream to the renderer.
+
 Pause in a second zone stops its stream and resumes it where it was (`stops_on_pause`): a paused
 UPnP stream would stall. To cap the volume, use Music Assistant's own "Maximum volume" setting of
 the player.
