@@ -53,6 +53,11 @@ sends the stream to the receiver's UPnP media renderer (`renderer.py`, found thr
 provider or an SSDP search). Tested on an AVR-X2600H: Zone 2 plays alone, the main zone stays on
 the TV.
 
+The DLNA provider watches the same renderer for the receiver's player. While a zone streams, it
+sees that stream too; as long as DLNA is not what the receiver's player plays over, this changes
+nothing there (tested). If the receiver's player plays over DLNA, the rule below applies: the zone
+stops the receiver's player before it takes the renderer, and the other way round.
+
 As there is one stream, the last start wins, and the provider tells Music Assistant so:
 
 - Music on the receiver's player ends the stream of a zone that played its own; that zone's queue

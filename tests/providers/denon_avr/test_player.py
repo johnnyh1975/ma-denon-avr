@@ -1046,3 +1046,35 @@ async def test_a_zone_set_to_leave_goes_off_when_the_receiver_takes_over(
 
     fakes[ZONE_2].async_power_off.assert_awaited()
     assert zone_player.synced_to is None
+
+
+async def test_the_dlna_player_seeing_zone_2s_stream_leaves_the_receiver_idle(
+    scenario: Scenario,
+) -> None:
+    """
+    The DLNA provider watches the same renderer zone 2 streams to.
+
+    It then reports zone 2's stream as playing; the receiver's player must not take that
+    for music of its own.
+    """
+    main, extra, _ = await _receiver_with_zones(scenario, ZONE_2)
+    dlna = await scenario.add_provider("dlna")
+    dmr = dlna.protocol("uuid:avr", "Living Room", role="audio", identifiers=AVR_IDS)
+    await scenario.register(dmr)
+    await scenario.idle()
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    player = _player(main)
+    zone_player = _player(extra[ZONE_2])
+    await scenario.play(zone_player.player_id)
+
+    await scenario.report(
+        dmr, playback_state=PlaybackState.PLAYING, current_media=zone_player.current_media
+    )
+    await scenario.idle()
+
+    assert player.playback_state == PlaybackState.IDLE
+    assert zone_player.playback_state == PlaybackState.PLAYING
+    assert not main.has_music()
