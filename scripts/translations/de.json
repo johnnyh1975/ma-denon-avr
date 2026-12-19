@@ -51,7 +51,6 @@
   "provider.denon_avr.player_options.multi_eq.options.off": "Aus",
   "provider.denon_avr.player_options.multi_eq.options.reference": "Reference",
   "provider.denon_avr.player_options.music_zone.name": "Musik spielt in",
-  "provider.denon_avr.player_options.music_zone.options.all": "Allen Zonen",
   "provider.denon_avr.player_options.music_zone.options.main": "Hauptzone",
   "provider.denon_avr.player_options.music_zone.options.zone2": "Zone 2",
   "provider.denon_avr.player_options.music_zone.options.zone3": "Zone 3",

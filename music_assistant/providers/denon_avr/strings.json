@@ -63,8 +63,7 @@
       "options": {
         "main": "Main zone",
         "zone2": "Zone 2",
-        "zone3": "Zone 3",
-        "all": "All zones"
+        "zone3": "Zone 3"
       }
     },
     "tone_control": {

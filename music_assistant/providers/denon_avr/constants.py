@@ -25,7 +25,6 @@ HEOS_DOMAIN: Final = "heos"
 DLNA_DOMAIN: Final = "dlna"
 # where the receiver's one network stream plays: a zone, or all of them (as in Denon AVR Plus)
 CONF_MUSIC_ZONE: Final = "music_zone"
-MUSIC_ALL_ZONES: Final = "all"
 # the wait after the attach before outputs on another player are looked for: discovery of
 # AirPlay and DLNA runs on its own schedule
 TAKE_OVER_DELAY: Final = 20

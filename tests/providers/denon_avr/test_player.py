@@ -22,6 +22,7 @@ from music_assistant_models.enums import (
     PlayerFeature,
     ProtocolRole,
 )
+from music_assistant_models.errors import PlayerCommandFailed
 
 from music_assistant.constants import CONF_PLAYERS
 from music_assistant.providers.denon_avr.constants import (
@@ -31,7 +32,6 @@ from music_assistant.providers.denon_avr.constants import (
     CONF_ON_TAKEN_OVER,
     CONF_PLAYBACK_INPUT,
     LEAVE_INPUT,
-    MUSIC_ALL_ZONES,
     OPT_BASS,
     OPT_DYNAMIC_EQ,
     OPT_DYNAMIC_VOLUME,
@@ -489,7 +489,7 @@ async def test_music_in_zone_2_follows_the_choice(scenario: Scenario) -> None:
     main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
     player = _player(main)
     option = next(option for option in main.options if option.key == OPT_MUSIC_ZONE)
-    assert [entry.value for entry in option.options or []] == [ZONE_MAIN, ZONE_2, MUSIC_ALL_ZONES]
+    assert [entry.value for entry in option.options or []] == [ZONE_MAIN, ZONE_2]
     assert option.value == ZONE_MAIN
 
     await main.set_option(OPT_MUSIC_ZONE, ZONE_2)
@@ -581,18 +581,19 @@ async def test_grouping_a_zone_switches_it_to_the_music(scenario: Scenario) -> N
     fakes[ZONE_MAIN].async_power_off.assert_not_awaited()
 
 
-async def test_music_in_all_zones_moves_every_volume_by_as_much(scenario: Scenario) -> None:
-    """With all zones, the main zone gets the level and the others move by the same amount."""
+async def test_a_stored_choice_of_all_zones_falls_back_to_the_main_zone(scenario: Scenario) -> None:
+    """The former choice "all" is gone: a stored value plays in the main zone only."""
     main, _, fakes = await _receiver_with_zones(scenario, ZONE_2, ZONE_3)
-    await main.set_option(OPT_MUSIC_ZONE, MUSIC_ALL_ZONES)
-    await scenario.idle()
+    scenario.mass.config.set_protocol_value(main.protocol_id, CONF_MUSIC_ZONE, "all")
 
     await scenario.mass.players.cmd_volume_set(_player(main).player_id, 45)
     await scenario.idle()
 
     fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(-35.0)
-    fakes[ZONE_2].async_set_volume.assert_awaited_with(-45.0)
-    fakes[ZONE_3].async_set_volume.assert_awaited_with(-45.0)
+    fakes[ZONE_2].async_set_volume.assert_not_awaited()
+    fakes[ZONE_3].async_set_volume.assert_not_awaited()
+    with pytest.raises(PlayerCommandFailed):
+        await main.set_option(OPT_MUSIC_ZONE, "all")
 
 
 async def test_a_new_choice_moves_the_music(scenario: Scenario) -> None:

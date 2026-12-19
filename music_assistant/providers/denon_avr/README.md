@@ -39,14 +39,14 @@ provider follows the same rule as the Home Assistant integration Denon AVR Plus,
 alike:
 
 - **Music plays in** (an option of the receiver's player, offered with more than one zone): the
-  main zone, Zone 2, Zone 3 or all zones. The choice is stored and kept after a restart.
-- **Power** of the receiver's player stands for the chosen zones. On switches them on; for
+  main zone, Zone 2 or Zone 3. The choice is stored and kept after a restart. To let more zones
+  play along, group them with the receiver's player (see below).
+- **Power** of the receiver's player stands for the chosen zone. On switches it on; for
   playback a second zone is also switched to its network input (HEOS Music, Online Music or NET).
-  Off switches off only the chosen zones that still play the network, so music never ends a film.
-- **Volume** follows the chosen zone, not the main zone that AirPlay would set. With all zones the
-  main zone gets the level and every other zone moves by as much. **Mute** mutes all chosen zones.
-- Changing the choice while music plays moves the music: new zones start it, zones left out stop
-  it if they still play the network.
+  Off switches it off only while it still plays the network, so music never ends a film.
+- **Volume** and **mute** follow the chosen zone, not the main zone that AirPlay would set.
+- Changing the choice while music plays moves the music: the new zone starts it, the old one
+  stops it if it still plays the network.
 
 A zone's own player can also play by itself: it switches the zone on and to its network input and
 sends the stream to the receiver's UPnP media renderer (`renderer.py`, found through the DLNA

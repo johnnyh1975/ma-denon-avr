@@ -65,7 +65,6 @@ from .constants import (
     LEAVE_INPUT,
     LEAVE_KEEP,
     LEAVE_OFF,
-    MUSIC_ALL_ZONES,
     NETWORK_INPUTS,
     OPT_BASS,
     OPT_DIMMER,
@@ -548,29 +547,18 @@ class DenonZonePlayer(PlayerProtocol):
         """
         Set the volume (0..100 is the receiver's 0..98 scale).
 
-        On the main player the volume follows the zones the music plays in: the first of them
-        gets the level, the others move by as much.
+        On the main player the volume follows the zone the music plays in.
         """
-        zones = self._music_zones() if self.zone == ZONE_MAIN else [self.zone]
-        lead = level_from_db(self.receiver.zones[zones[0]].volume)
-        change = None if lead is None else volume_level - lead
-        for index, zone in enumerate(zones):
-            avr = self.receiver.zones[zone]
-            if index == 0:
-                wanted = volume_level
-            else:
-                here = level_from_db(avr.volume)
-                if here is None or change is None:
-                    continue
-                wanted = max(0, min(100, here + change))
-            volume_db = db_from_level(wanted, VOLUME_MAX_LEVEL)
-            if zone != ZONE_MAIN:
-                # Zone 2 and 3 take whole dB only and ignore a half step without a word
-                volume_db = float(round(volume_db))
-            await self._command(f"volume {zone}", avr.async_set_volume(volume_db))
+        zone = self._music_zones()[0] if self.zone == ZONE_MAIN else self.zone
+        avr = self.receiver.zones[zone]
+        volume_db = db_from_level(volume_level, VOLUME_MAX_LEVEL)
+        if zone != ZONE_MAIN:
+            # Zone 2 and 3 take whole dB only and ignore a half step without a word
+            volume_db = float(round(volume_db))
+        await self._command(f"volume {zone}", avr.async_set_volume(volume_db))
 
     async def volume_mute(self, muted: bool) -> None:
-        """Mute or unmute the zone; on the main player the zones the music plays in."""
+        """Mute or unmute the zone; on the main player the zone the music plays in."""
         zones = self._music_zones() if self.zone == ZONE_MAIN else [self.zone]
         for zone in zones:
             await self._command(f"mute {zone}", self.receiver.zones[zone].async_mute(muted))
@@ -964,7 +952,7 @@ class DenonZonePlayer(PlayerProtocol):
         avr = self.avr
         options: list[PlayerOption] = []
         if len(self.receiver.zones) > 1:
-            choices = (*self.receiver.zones, MUSIC_ALL_ZONES)
+            choices = tuple(self.receiver.zones)
             choice = self._music_zone_choice()
             options.append(
                 PlayerOption(
@@ -1253,18 +1241,16 @@ class DenonZonePlayer(PlayerProtocol):
         return remove
 
     def _music_zone_choice(self) -> str:
-        """Return where the music plays: a zone of the receiver, or all of them."""
+        """Return the zone of the receiver the music plays in."""
         value = self.get_config_value(CONF_MUSIC_ZONE, ZONE_MAIN)
-        if value == MUSIC_ALL_ZONES or value in self.receiver.zones:
+        if value in self.receiver.zones:
             return str(value)
-        # a zone no longer controlled falls back to the main zone
+        # a zone no longer controlled, or the former choice "all", falls back to the main zone
         return ZONE_MAIN
 
     def _music_zones(self, choice: str | None = None) -> list[str]:
-        """Return the zones a choice plays in, the main zone first."""
+        """Return the zones a choice plays in: the chosen zone (playing along is a group)."""
         choice = self._music_zone_choice() if choice is None else choice
-        if choice == MUSIC_ALL_ZONES:
-            return list(self.receiver.zones)
         return [choice] if choice in self.receiver.zones else [ZONE_MAIN]
 
     async def _music_on(self, zone: str, select_input: bool = True) -> None:
@@ -1291,7 +1277,7 @@ class DenonZonePlayer(PlayerProtocol):
 
     async def _choose_music_zone(self, choice: str) -> None:
         """Take a new choice of where the music plays; music that plays moves with it."""
-        if choice != MUSIC_ALL_ZONES and choice not in self.receiver.zones:
+        if choice not in self.receiver.zones:
             raise PlayerCommandFailed(f"{self.display_name}: unknown zone {choice}")
         before = self._music_zones()
         playing = any(
