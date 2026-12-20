@@ -30,9 +30,14 @@ def _provider(**config: Any) -> tuple[DenonAvrProvider, MagicMock]:
         **config,
     }
     mass = MagicMock()
-    mass.players.register = AsyncMock()
+    registered: dict[str, Any] = {}
+
+    async def register(protocol: Any) -> None:
+        registered[protocol.protocol_id] = protocol
+
+    mass.players.register = AsyncMock(side_effect=register)
     mass.players.wants_protocol = MagicMock(return_value=True)
-    mass.players.get_protocol = MagicMock(return_value=None)
+    mass.players.get_protocol = MagicMock(side_effect=registered.get)
     provider = DenonAvrProvider.__new__(DenonAvrProvider)
     provider.mass = mass
     provider.logger = logging.getLogger("test_denon_avr")
@@ -40,6 +45,8 @@ def _provider(**config: Any) -> tuple[DenonAvrProvider, MagicMock]:
     provider.config.get_value = lambda key, default=None: values.get(key, default)
     provider._receivers = {}
     provider._discovery_lock = asyncio.Lock()
+    provider._http_client = None
+    provider.unloading = False
     return provider, mass
 
 
@@ -120,6 +127,8 @@ async def test_a_receiver_at_a_new_address_replaces_the_old_connection() -> None
         protocol.refresh = MagicMock()
         mass.players.get_protocol = MagicMock(return_value=protocol)
         old = provider._receivers["192.168.1.60"]
+        # the receiver no longer answers at its old address
+        old.available = False
 
         provider.config.get_value = lambda key, default=None: {  # type: ignore[method-assign,assignment,return-value]
             CONF_SSDP_DISCOVERY: False,

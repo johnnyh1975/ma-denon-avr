@@ -1,0 +1,360 @@
+"""
+Tests for the paths around normal playback: takeovers, players switched off, failures.
+
+They cover what the independent review of 20 December 2026 found: a TV takeover, a zone
+moved between groups, a stop the user may not give, a renderer that another app takes or
+that does not answer, a zone the receiver does not have, announcement levels, and a player
+that is switched off and on again.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock, patch
+
+from async_upnp_client.exceptions import UpnpError
+from async_upnp_client.profiles.dlna import TransportState
+from music_assistant_models.enums import PlaybackState, PlayerFeature
+from music_assistant_models.errors import InsufficientPermissions, PlayerCommandFailed
+
+from music_assistant.constants import (
+    CONF_ANNOUNCE_VOLUME,
+    CONF_ANNOUNCE_VOLUME_STRATEGY,
+)
+from music_assistant.providers.denon_avr import provider as provider_module
+from music_assistant.providers.denon_avr.constants import OPT_MUSIC_ZONE, ZONE_2, ZONE_3, ZONE_MAIN
+from music_assistant.providers.denon_avr.receiver import DenonReceiver
+
+from .test_player import (
+    _fake_renderer,
+    _playback,
+    _player,
+    _receiver,
+    _receiver_with_airplay,
+    _receiver_with_zones,
+)
+from .test_provider import _provider, _setup
+
+if TYPE_CHECKING:
+    from tests.scenarios.harness import Scenario
+
+
+def _queue_state(scenario: Scenario, player_id: str) -> PlaybackState:
+    """Return the state of a player's own queue, read anew."""
+    queue = scenario.mass.player_queues.get(player_id)
+    assert queue is not None
+    return queue.state
+
+
+# --- the TV takes over ---
+
+
+async def test_switching_the_receiver_to_the_tv_ends_the_music(scenario: Scenario) -> None:
+    """Music Assistant plays over AirPlay; the receiver goes to the TV: the queue stops."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    player = _player(zone)
+    await scenario.play(player.player_id)
+    fakes[ZONE_MAIN].input_func = "AirPlay"
+    zone.refresh()
+    await scenario.idle()
+    assert _queue_state(scenario, player.player_id) == PlaybackState.PLAYING
+
+    fakes[ZONE_MAIN].input_func = "TV Audio"
+    zone.refresh()
+    await scenario.idle()
+
+    assert _queue_state(scenario, player.player_id) != PlaybackState.PLAYING
+
+
+async def test_music_that_starts_while_the_tv_plays_goes_on(scenario: Scenario) -> None:
+    """Before AirPlay switches the receiver over, the TV input is no takeover."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    player = _player(zone)
+    assert fakes[ZONE_MAIN].input_func == "TV Audio"
+
+    await scenario.play(player.player_id)
+    zone.refresh()
+    await scenario.idle()
+
+    assert _queue_state(scenario, player.player_id) == PlaybackState.PLAYING
+
+
+async def test_a_zone_on_the_tv_is_reported_playing_the_tv(scenario: Scenario) -> None:
+    """A second zone on an input of its own plays it: Music Assistant does not power it off."""
+    _, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    fakes[ZONE_2].power = "ON"
+    fakes[ZONE_2].input_func = "TV Audio"
+    extra[ZONE_2].refresh()
+    await scenario.idle()
+
+    zone_player = _player(extra[ZONE_2])
+    assert zone_player.playback_state == PlaybackState.PLAYING
+    assert zone_player.active_source == "TV Audio"
+
+    # on the network without music of its own, it waits for music
+    fakes[ZONE_2].input_func = "HEOS Music"
+    extra[ZONE_2].refresh()
+    await scenario.idle()
+    assert _playback(zone_player) == PlaybackState.IDLE
+
+
+# --- groups ---
+
+
+async def test_a_zone_moved_to_another_group_stays_on(scenario: Scenario) -> None:
+    """Zone 2 leaves the receiver's group for Zone 3's: the first group does not switch it off."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2, ZONE_3)
+    zone2 = extra[ZONE_2]
+    zone3 = extra[ZONE_3]
+    await main.set_members(player_ids_to_add=[zone2.protocol_id])
+    await main.set_members(player_ids_to_remove=[zone2.protocol_id])
+    await zone3.set_members(player_ids_to_add=[zone2.protocol_id])
+
+    await scenario.advance(20)
+    await scenario.idle()
+
+    fakes[ZONE_2].async_power_off.assert_not_awaited()
+    assert ZONE_2 in zone3._grouped
+
+
+async def test_a_failed_join_still_publishes_the_group(scenario: Scenario) -> None:
+    """A zone that does not answer: the group state is published all the same."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    fakes[ZONE_2].async_power_on.side_effect = OSError("no answer")
+    refreshed: list[bool] = []
+    original = main.refresh
+
+    def refresh() -> None:
+        refreshed.append(True)
+        original()
+
+    main.refresh = refresh  # type: ignore[method-assign]
+    with contextlib.suppress(PlayerCommandFailed):
+        await main.set_members(player_ids_to_add=[extra[ZONE_2].protocol_id])
+    assert refreshed
+
+
+async def test_a_stop_the_user_may_not_give_does_not_block_playback(
+    scenario: Scenario,
+) -> None:
+    """Zone 2 takes the stream from the receiver's player, as the server, not as the user."""
+    main, extra, _ = await _receiver_with_zones(scenario, ZONE_2)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    await scenario.play(_player(main).player_id)
+    scenario.expect_log("Could not stop")
+
+    with patch.object(
+        scenario.mass.players,
+        "cmd_stop",
+        AsyncMock(side_effect=InsufficientPermissions("no access")),
+    ):
+        await scenario.play(_player(extra[ZONE_2]).player_id)
+
+    renderer.async_play.assert_awaited()
+
+
+# --- the renderer ---
+
+
+async def test_another_app_on_the_renderer_ends_the_zones_music(scenario: Scenario) -> None:
+    """The HEOS app takes the renderer: the zone's queue ends and the app plays on."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    zone2_id = _player(extra[ZONE_2]).player_id
+    await scenario.play(zone2_id)
+    renderer.transport_state = TransportState.PLAYING
+    renderer.current_track_uri = "http://heos.example/other-stream.flac"
+    renderer.async_stop.reset_mock()
+
+    await scenario.advance(15)
+    await scenario.idle()
+
+    assert _queue_state(scenario, zone2_id) != PlaybackState.PLAYING
+    renderer.async_stop.assert_not_awaited()
+    assert fakes[ZONE_2].power == "ON"
+
+
+async def test_a_renderer_that_does_not_answer_changes_nothing(scenario: Scenario) -> None:
+    """Without a renderer, Zone 2 fails before the receiver's player is stopped."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    main.receiver.renderer = cast(
+        "Any",
+        SimpleNamespace(async_get_device=AsyncMock(side_effect=UpnpError("no renderer"))),
+    )
+    fakes[ZONE_MAIN].input_func = "HEOS Music"
+    main.refresh()
+
+    try:
+        await extra[ZONE_2].play_media(cast("Any", SimpleNamespace(title="x", uri="x")))
+    except PlayerCommandFailed:
+        pass
+    else:
+        raise AssertionError("play_media should fail without a renderer")
+    fakes[ZONE_MAIN].async_power_off.assert_not_awaited()
+    fakes[ZONE_2].async_power_on.assert_not_awaited()
+
+
+# --- zones the receiver does not have ---
+
+
+async def test_an_absent_zone_3_is_not_offered() -> None:
+    """Zone 3 configured on a receiver with Zone 2 only: it is neither a choice nor polled."""
+    receiver, fakes = _receiver(ZONE_2, ZONE_3)
+    fakes[ZONE_3].power = None
+    await receiver.async_update()
+
+    assert list(receiver.zones) == [ZONE_MAIN, ZONE_2]
+    fakes[ZONE_3].async_update.reset_mock()
+    await receiver.async_update()
+    fakes[ZONE_3].async_update.assert_not_awaited()
+
+
+async def test_a_single_zone_receiver_offers_no_groups(scenario: Scenario) -> None:
+    """Zone 2 and 3 configured but absent: no group feature, no "Music plays in"."""
+    zone, _, _ = await _receiver_with_airplay(scenario)
+    assert PlayerFeature.SET_MEMBERS not in zone.supported_features
+    assert OPT_MUSIC_ZONE not in {option.key for option in zone.options}
+
+
+async def test_one_zone_that_rejects_its_read_leaves_the_others(scenario: Scenario) -> None:
+    """A zone that rejects its read does not stop the update of the other zones."""
+    del scenario
+    receiver, fakes = _receiver(ZONE_2)
+    from music_assistant.providers.denon_avr._vendor.denonavr.exceptions import (  # noqa: PLC0415
+        AvrCommandError,
+    )
+
+    fakes[ZONE_2].async_update.side_effect = AvrCommandError("rejected")
+    await receiver.async_update(settings=True)
+    fakes[ZONE_MAIN].async_update_tonecontrol.assert_awaited()
+    assert receiver.available
+
+
+# --- announcements ---
+
+
+async def test_announcements_suit_the_receivers_volume_scale(scenario: Scenario) -> None:
+    """A few dB above the music, not 85 % of the level: once, and the user's choice stays."""
+    zone, _, _ = await _receiver_with_airplay(scenario)
+    player = _player(zone)
+    config = scenario.mass.config
+    assert config.get_player_value(player.player_id, CONF_ANNOUNCE_VOLUME_STRATEGY) == "relative"
+    assert config.get_player_value(player.player_id, CONF_ANNOUNCE_VOLUME) == 6
+    # 40 is -40 dB: the announcement plays at -34 dB
+    assert scenario.mass.players.get_announcement_volume(player.player_id, None) == 46
+
+    config.set_player_value(player.player_id, CONF_ANNOUNCE_VOLUME, 10)
+    await zone.on_attach(player)
+    assert config.get_player_value(player.player_id, CONF_ANNOUNCE_VOLUME) == 10
+
+
+# --- players switched off and on ---
+
+
+async def test_a_switched_off_zone_leaves_the_receiver(scenario: Scenario) -> None:
+    """A disabled zone player takes no part in the music and listens to nothing."""
+    main, extra, _ = await _receiver_with_zones(scenario, ZONE_2)
+    receiver = main.receiver
+    zone2 = extra[ZONE_2]
+    await scenario.disable(_player(zone2).player_id)
+    await scenario.idle()
+
+    assert ZONE_2 not in receiver.protocols
+    assert zone2.protocol_id not in main.can_group_with
+    assert not any(
+        getattr(listener, "__self__", None) is zone2
+        for listeners in receiver._listeners.values()
+        for listener in listeners
+    )
+
+
+async def test_a_zone_switched_on_again_comes_back() -> None:
+    """A zone whose player was off is registered by the next discovery once it is wanted."""
+    provider, mass = _provider(manual_discovery_ip_addresses=["192.168.1.60"])
+    provider.config.get_value = lambda key, default=None: {  # type: ignore[method-assign,assignment,return-value]
+        "ssdp_discovery": False,
+        "manual_discovery_ip_addresses": ["192.168.1.60"],
+        "extra_zones": [ZONE_2],
+        "use_telnet": False,
+    }.get(key, default)
+
+    def wanted(protocol_id: str, protocol: object = None) -> bool:
+        del protocol
+        return not protocol_id.endswith("zone2")
+
+    mass.players.wants_protocol.side_effect = wanted
+    with (
+        patch.object(provider_module, "get_mac_address", AsyncMock(return_value=None)),
+        patch.object(DenonReceiver, "async_setup", _setup),
+        patch.object(DenonReceiver, "async_close", AsyncMock()),
+    ):
+        await provider.discover_players()
+        assert [c.args[0].zone for c in mass.players.register.await_args_list] == [ZONE_MAIN]
+
+        mass.players.wants_protocol.side_effect = None
+        mass.players.wants_protocol.return_value = True
+        await provider.discover_players()
+
+    assert [c.args[0].zone for c in mass.players.register.await_args_list] == [
+        ZONE_MAIN,
+        ZONE_2,
+    ]
+
+
+async def test_a_detached_zone_stops_listening(scenario: Scenario) -> None:
+    """After a reload the old protocol follows no player and no receiver any more."""
+    zone, _, _ = await _receiver_with_airplay(scenario)
+    receiver = zone.receiver
+    await zone.on_detach()
+    await zone.on_detach()  # twice: nothing to remove the second time
+
+    assert ZONE_MAIN not in receiver.protocols
+    assert not receiver._listeners.get(ZONE_MAIN)
+
+
+async def test_a_second_name_for_the_same_receiver_is_ignored() -> None:
+    """A host name and the IP address of one receiver: the working connection stays."""
+    provider, mass = _provider()
+    provider.config.get_value = lambda key, default=None: {  # type: ignore[method-assign,assignment,return-value]
+        "ssdp_discovery": False,
+        "manual_discovery_ip_addresses": ["192.168.1.60", "avr.local"],
+        "extra_zones": [],
+        "use_telnet": False,
+    }.get(key, default)
+
+    async def setup_anywhere(receiver: DenonReceiver) -> None:
+        host = receiver.host
+        receiver.host = "192.168.1.60"
+        await _setup(receiver)
+        receiver.host = host
+
+    close = AsyncMock()
+    with (
+        patch.object(provider_module, "get_mac_address", AsyncMock(return_value=None)),
+        patch.object(DenonReceiver, "async_setup", setup_anywhere),
+        patch.object(DenonReceiver, "async_close", close),
+    ):
+        await provider.discover_players()
+        await provider.discover_players()
+
+    assert list(provider._receivers) == ["192.168.1.60"]
+    assert len(mass.players.register.await_args_list) == 1
+
+
+async def test_a_discovery_during_unload_sets_nothing_up() -> None:
+    """The provider unloads: a discovery that runs now neither connects nor reschedules."""
+    provider, mass = _provider()
+    provider.unloading = True
+    with patch.object(DenonReceiver, "async_setup", _setup):
+        await provider._rediscover()
+
+    mass.players.register.assert_not_awaited()
+    mass.call_later.assert_not_called()

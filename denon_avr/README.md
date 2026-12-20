@@ -76,8 +76,15 @@ as they would hear its stream too, unless they are grouped with it.
 
 Bluetooth, USB, Spotify Connect and internet radio count as sources of their own, not as the
 network stream: a zone on them is never switched off or grouped as Music Assistant's music. The
-provider reports such inputs (and TV, Phono and the like) as the player's source and trusts them,
-so switching the receiver to the TV while Music Assistant plays ends its queue as a takeover.
+provider reports such inputs (and TV, Phono and the like) as the player's source and trusts them.
+The main zone's protocol is a control protocol, which reports no playback state of its own, so
+Music Assistant can not see a takeover there by itself: when the zone of the receiver's player goes
+from a network input to another input while Music Assistant's music plays, the provider stops the
+player's queue (only that change counts, so music that starts while the TV still plays goes on). A
+second zone on an input of its own reports that input as playing, so Music Assistant treats it as a
+takeover, does not power the zone off as idle, and ends the zone's queue. When another app (the
+HEOS app, Spotify Connect) takes the renderer that a zone streams to, the provider sees another URI
+there and ends the zone's queue without stopping the app.
 
 A second zone on "Source" plays what the main zone plays: while that is the network, it shows
 synced to the receiver's player too.
@@ -133,6 +140,28 @@ that changes them; a command reads the zones back, not the settings.
 
 Some settings are only known over telnet (dimmer, sleep timer, ECO mode): their options appear
 once telnet reported them. Tone control and the Audyssey settings are read over HTTP.
+
+All receivers share one `httpx.AsyncClient`, made in a worker thread when the provider starts and
+closed when it unloads: without it, `denonavr` makes a new client, and loads the SSL certificates
+in the event loop, for every request. The SSDP search runs in a worker thread with an event loop of
+its own, as it reads the network adapters and makes its own client. A zone the receiver does not
+have (it reports no power) is dropped after the first read: it is neither polled nor offered.
+
+## Lifecycle
+
+A zone protocol joins its receiver (listeners, the list of zones that share the stream) in
+`on_attach` and leaves it in `on_detach`, so a zone player that is switched off takes no part in
+the music of the others, and a provider reload leaves nothing behind. A discovery registers every
+zone of a known receiver that has no protocol and is wanted again, so a zone player switched on
+again comes back without a reload. The same receiver under two addresses (a host name and its IP)
+keeps the connection that works; a receiver at a new address takes over its protocols once the old
+one no longer answers. A discovery that runs while the provider unloads sets nothing up and does
+not reschedule itself.
+
+Stops the provider gives other players of the receiver (the last start wins the stream) run as the
+server, not as the user who pressed play, and a failed stop is logged without breaking the command
+that led to it. On first attach each zone player gets announcement levels for the receiver's dB
+scale (relative +6, 30 to 65); values the user set stay.
 
 ## Power and input for playback
 

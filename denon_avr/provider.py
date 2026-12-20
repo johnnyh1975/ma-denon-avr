@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import cast
+from typing import Any, cast
 
+import httpx
 from music_assistant_models.config_entries import ConfigEntry, ConfigValueOption
 from music_assistant_models.enums import ConfigEntryType
 
@@ -48,11 +49,14 @@ class DenonAvrProvider(PlayerProvider):
 
     _receivers: dict[str, DenonReceiver]
     _discovery_lock: asyncio.Lock
+    _http_client: httpx.AsyncClient | None
 
     async def handle_async_init(self) -> None:
-        """Set up the provider's own state."""
+        """Set up the provider's own state and the HTTP client all receivers share."""
         self._receivers = {}
         self._discovery_lock = asyncio.Lock()
+        # making a client loads the SSL certificates: not in the event loop
+        self._http_client = await asyncio.to_thread(httpx.AsyncClient)
 
     async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
         """Return the settings of the provider."""
@@ -97,36 +101,65 @@ class DenonAvrProvider(PlayerProvider):
     async def unload(self, is_removed: bool = False) -> None:
         """Close the connections to the receivers."""
         self.mass.cancel_timer(f"{self.instance_id}_rediscover")
-        for receiver in self._receivers.values():
-            for protocol in receiver.protocols.values():
-                protocol.cancel_timers()
-            await receiver.async_close()
-        self._receivers.clear()
+        # a discovery that runs right now sees self.unloading and stops
+        async with self._discovery_lock:
+            for receiver in self._receivers.values():
+                for protocol in list(receiver.protocols.values()):
+                    protocol.cancel_timers()
+                await receiver.async_close()
+            self._receivers.clear()
+            if self._http_client is not None:
+                await self._http_client.aclose()
+                self._http_client = None
 
     # --- discovery ---
 
     async def discover_players(self) -> None:
         """Register the zones of every receiver found or configured that has no protocol yet."""
+        if self.unloading:
+            return
         async with self._discovery_lock:
             hosts = set(cast("list[str]", self.config.get_value(CONF_MANUAL_IPS) or []))
             if self.config.get_value(CONF_SSDP_DISCOVERY, True):
-                try:
-                    found = await async_discover()
-                except (OSError, DenonAvrError) as err:
-                    self.logger.debug("SSDP discovery failed: %s", err)
-                    found = []
-                hosts.update(item["host"] for item in found if item.get("host"))
+                hosts.update(await self._async_ssdp_hosts())
             for host in sorted(h.strip() for h in hosts if h.strip()):
-                await self._setup_receiver(host)
+                if self._stopping():
+                    return
+                try:
+                    await self._setup_receiver(host)
+                except Exception:  # one receiver must not stop the others
+                    self.logger.exception("Setting up the receiver at %s failed", host)
+
+    def _stopping(self) -> bool:
+        """Return whether the provider unloads: it may start to while discovery awaits."""
+        return self.unloading
+
+    async def _async_ssdp_hosts(self) -> list[str]:
+        """Return the hosts of the receivers that answer an SSDP search."""
+
+        def discover() -> list[dict[str, Any]]:
+            # the search reads the network adapters and makes its own HTTP client, both
+            # blocking: it runs in a thread with an event loop of its own
+            return cast("list[dict[str, Any]]", asyncio.run(async_discover()))
+
+        try:
+            found = await asyncio.to_thread(discover)
+        except (OSError, DenonAvrError, httpx.HTTPError) as err:
+            self.logger.debug("SSDP discovery failed: %s", err)
+            return []
+        return [str(item["host"]) for item in found if item.get("host")]
 
     async def _rediscover(self) -> None:
         """Find receivers that were off or away, then schedule the next look."""
         try:
             await self.discover_players()
         finally:
-            self.mass.call_later(
-                REDISCOVERY_INTERVAL, self._rediscover, task_id=f"{self.instance_id}_rediscover"
-            )
+            if not self.unloading:
+                self.mass.call_later(
+                    REDISCOVERY_INTERVAL,
+                    self._rediscover,
+                    task_id=f"{self.instance_id}_rediscover",
+                )
 
     async def _replace_receiver(self, protocol: DenonZonePlayer, receiver: DenonReceiver) -> None:
         """
@@ -137,22 +170,50 @@ class DenonAvrProvider(PlayerProvider):
         """
         old = protocol.receiver
         protocol.attach_receiver(receiver)
-        if old is receiver or old.protocols:
+        if old is receiver:
             return
-        # the last protocol left the old connection: nothing uses it any more
-        if self._receivers.get(old.host) is old:
-            del self._receivers[old.host]
-        await old.async_close()
+        await self._close_if_unused(old)
+
+    async def _close_if_unused(self, receiver: DenonReceiver) -> None:
+        """
+        Close a connection that no attached protocol uses any more.
+
+        :param receiver: The connection to a receiver.
+        """
+        if receiver.protocols:
+            return
+        if self._receivers.get(receiver.host) is receiver:
+            del self._receivers[receiver.host]
+        await receiver.async_close()
 
     async def _setup_receiver(self, host: str) -> None:
         """
-        Connect to a receiver and register its zones, unless that happened already.
+        Connect to a receiver, unless that happened already, and register its zones.
+
+        A known receiver gets back the zones whose players were switched off or removed and
+        are wanted again.
 
         :param host: The IP address or host name of the receiver.
         """
-        if host in self._receivers:
-            # known: its protocols poll it and pick it up again once it answers
-            return
+        receiver = self._receivers.get(host)
+        if receiver is None:
+            receiver = await self._connect(host)
+            if receiver is None:
+                return
+        for zone, zone_avr in receiver.zones.items():
+            if zone != ZONE_MAIN and zone_avr.power is None:
+                # the receiver reports no state for a zone it does not have
+                continue
+            await self._register_zone(receiver, zone)
+
+    async def _connect(self, host: str) -> DenonReceiver | None:
+        """
+        Connect to a receiver not known yet, or found at a new address.
+
+        :param host: The IP address or host name of the receiver.
+        :return: The connection, or None when the receiver does not answer or is known
+            under another address and still answers there.
+        """
         extra_zones = [
             zone
             for zone in cast("list[str]", self.config.get_value(CONF_EXTRA_ZONES) or [])
@@ -163,33 +224,57 @@ class DenonAvrProvider(PlayerProvider):
             self.logger,
             extra_zones=extra_zones,
             use_telnet=bool(self.config.get_value(CONF_USE_TELNET, False)),
+            http_client=self._http_client,
         )
         try:
             await receiver.async_setup()
         except (*UNREACHABLE_ERRORS, DenonAvrError) as err:
             self.logger.debug("Receiver at %s is not available: %s", host, err)
             await receiver.async_close()
-            return
+            return None
+        mac = await get_mac_address(host)
+        receiver.mac_address = mac if is_valid_mac_address(mac) else None
+        receiver.receiver_id = receiver.serial_number or receiver.mac_address or host
+        known = next(
+            (
+                other
+                for other in self._receivers.values()
+                if other.receiver_id == receiver.receiver_id and other.available
+            ),
+            None,
+        )
+        if known is not None or self.unloading:
+            # the same receiver under a second address (a host name and its IP address):
+            # keep the connection that works, or the two would take turns
+            await receiver.async_close()
+            return None
         self._receivers[host] = receiver
         receiver.renderer = ReceiverRenderer(host, self.mass.http_session, receiver.logger)
-        mac = await get_mac_address(host)
-        if not is_valid_mac_address(mac):
-            mac = None
-        receiver_id = receiver.serial_number or mac or host
         self.logger.info(
             "Found %s %s at %s (%s)", receiver.manufacturer, receiver.model, host, receiver.name
         )
-        for zone, zone_avr in receiver.zones.items():
-            protocol_id = protocol_id_for(receiver_id, zone)
-            if (existing := self.get_protocol(protocol_id)) is not None:
+        return receiver
+
+    async def _register_zone(self, receiver: DenonReceiver, zone: str) -> None:
+        """
+        Register the protocol of a zone, or hand it the receiver's new connection.
+
+        :param receiver: The receiver.
+        :param zone: The zone (Main, Zone2, Zone3).
+        """
+        protocol_id = protocol_id_for(receiver.receiver_id, zone)
+        if (existing := self.get_protocol(protocol_id)) is not None:
+            existing = cast("DenonZonePlayer", existing)
+            if existing.receiver is not receiver:
                 # the receiver came back, maybe at another address: hand the protocol the
                 # new connection and close the old one
-                await self._replace_receiver(cast("DenonZonePlayer", existing), receiver)
-                continue
-            if zone != ZONE_MAIN and zone_avr.power is None:
-                # the receiver reports no state for a zone it does not have
-                continue
-            if not self.mass.players.wants_protocol(protocol_id):
-                continue
-            protocol = DenonZonePlayer(self, protocol_id, receiver, zone, mac_address=mac)
-            await self.mass.players.register(protocol)
+                await self._replace_receiver(existing, receiver)
+            return
+        protocol = DenonZonePlayer(
+            self, protocol_id, receiver, zone, mac_address=receiver.mac_address
+        )
+        if not self.mass.players.wants_protocol(protocol_id, protocol):
+            # the user switched the player off: it comes back through a discovery once
+            # it is switched on again
+            return
+        await self.mass.players.register(protocol)

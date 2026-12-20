@@ -583,7 +583,9 @@ async def test_a_zone_switched_to_the_network_is_synced(scenario: Scenario) -> N
     main.refresh()
     await scenario.idle()
     assert _synced_to(zone_player) is None
-    assert _playback(zone_player) == PlaybackState.IDLE
+    # it plays the turntable now: reported as its own source
+    assert _playback(zone_player) == PlaybackState.PLAYING
+    assert zone_player.active_source == "Phono"
 
 
 async def test_grouping_a_zone_switches_it_to_the_music(scenario: Scenario) -> None:
@@ -628,6 +630,7 @@ async def test_a_stored_choice_of_all_zones_falls_back_to_the_main_zone(scenario
 async def test_a_new_choice_moves_the_music(scenario: Scenario) -> None:
     """Changing the choice while music plays starts it in the new zone and ends it in the old."""
     main, _, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    await scenario.play(_player(main).player_id)
     fakes[ZONE_MAIN].input_func = "AirPlay"
     main.refresh()
 
@@ -637,6 +640,19 @@ async def test_a_new_choice_moves_the_music(scenario: Scenario) -> None:
     fakes[ZONE_2].async_power_on.assert_awaited()
     assert fakes[ZONE_2].input_func == "HEOS Music"
     fakes[ZONE_MAIN].async_power_off.assert_awaited()
+
+
+async def test_a_new_choice_leaves_a_phone_on_airplay_alone(scenario: Scenario) -> None:
+    """AirPlay from a phone is no music of Music Assistant's: a new choice does not move it."""
+    main, _, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    fakes[ZONE_MAIN].input_func = "AirPlay"
+    main.refresh()
+
+    await main.set_option(OPT_MUSIC_ZONE, ZONE_2)
+    await scenario.idle()
+
+    fakes[ZONE_2].async_power_on.assert_not_awaited()
+    fakes[ZONE_MAIN].async_power_off.assert_not_awaited()
 
 
 async def test_a_new_choice_without_music_switches_nothing(scenario: Scenario) -> None:
@@ -652,7 +668,9 @@ async def test_a_new_choice_without_music_switches_nothing(scenario: Scenario) -
 
 def _fake_renderer() -> SimpleNamespace:
     """Return a stand-in for the receiver's media renderer (a DmrDevice)."""
-    renderer = SimpleNamespace(can_stop=False, transport_state=None, media_position=None)
+    renderer = SimpleNamespace(
+        can_stop=False, transport_state=None, media_position=None, current_track_uri=None
+    )
 
     async def play() -> None:
         renderer.transport_state = "PLAYING"
@@ -701,7 +719,12 @@ async def test_zone_2_plays_on_its_own_over_the_renderer(scenario: Scenario) -> 
     fakes[ZONE_2].input_func = "Phono"
     await scenario.advance(15)
     await scenario.idle()
-    assert _player(extra[ZONE_2]).playback_state == PlaybackState.IDLE
+    # it plays the turntable now, not the queue
+    zone_player = _player(extra[ZONE_2])
+    assert zone_player.active_source == "Phono"
+    zone_queue = scenario.mass.player_queues.get(zone2_id)
+    assert zone_queue is not None
+    assert not zone_queue.active
 
 
 # --- HEOS ---

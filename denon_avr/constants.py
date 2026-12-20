@@ -4,6 +4,13 @@ from __future__ import annotations
 
 from typing import Final
 
+from music_assistant.constants import (
+    CONF_ANNOUNCE_VOLUME,
+    CONF_ANNOUNCE_VOLUME_MAX,
+    CONF_ANNOUNCE_VOLUME_MIN,
+    CONF_ANNOUNCE_VOLUME_STRATEGY,
+)
+
 DOMAIN: Final = "denon_avr"
 
 # provider config
@@ -21,12 +28,20 @@ ACTION_TAKE_OVER_OUTPUTS: Final = "take_over_outputs"
 CONF_OUTPUTS_TAKEN_OVER: Final = "outputs_taken_over"
 # the receiver's own HEOS player is switched off once, after its outputs moved here
 CONF_HEOS_PLAYER_DISABLED: Final = "heos_player_disabled"
+# stored once the announcement levels for the receiver's volume scale were set
+CONF_ANNOUNCE_DEFAULTS_SET: Final = "announce_defaults_set"
+# announcement levels on the receiver's scale, where one step is one decibel: a few dB
+# louder than the music, never below -50 dB or above -15 dB
+ANNOUNCE_DEFAULTS: Final[dict[str, str | int]] = {
+    CONF_ANNOUNCE_VOLUME_STRATEGY: "relative",
+    CONF_ANNOUNCE_VOLUME: 6,
+    CONF_ANNOUNCE_VOLUME_MIN: 30,
+    CONF_ANNOUNCE_VOLUME_MAX: 65,
+}
 HEOS_DOMAIN: Final = "heos"
 DLNA_DOMAIN: Final = "dlna"
-# where the receiver's one network stream plays: a zone, or all of them (as in Denon AVR Plus)
+# where the receiver's one network stream plays: the main zone or one of the others
 CONF_MUSIC_ZONE: Final = "music_zone"
-# the wait after the attach before outputs on another player are looked for: discovery of
-# AirPlay and DLNA runs on its own schedule
 # a zone taken out of the group goes off after this many seconds, unless it plays on
 RELEASE_DELAY: Final = 8
 

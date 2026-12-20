@@ -19,5 +19,6 @@
     "ifaddr>=0.2.0"
   ],
   "documentation": "https://github.com/johnnyh1975/ma-denon-avr#readme",
+  "support_url": "https://github.com/johnnyh1975/ma-denon-avr/issues",
   "multi_instance": false
 }

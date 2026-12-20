@@ -29,7 +29,7 @@ from music_assistant_models.enums import (
     PlayerFeature,
     ProtocolRole,
 )
-from music_assistant_models.errors import PlayerCommandFailed
+from music_assistant_models.errors import MusicAssistantError, PlayerCommandFailed
 from music_assistant_models.player import (
     DeviceInfo,
     PlayerOption,
@@ -46,6 +46,7 @@ from music_assistant.constants import (
     PlaybackMethod,
     create_sample_rates_config_entry,
 )
+from music_assistant.controllers.webserver.helpers.auth_middleware import system_auth_context
 from music_assistant.helpers.upnp import create_didl_metadata
 from music_assistant.helpers.util import is_valid_mac_address, normalize_mac_for_matching
 from music_assistant.models.player_protocol import PlayerProtocol
@@ -53,6 +54,8 @@ from music_assistant.models.player_protocol import PlayerProtocol
 from ._vendor.denonavr.exceptions import AvrCommandError, DenonAvrError
 from .constants import (
     ACTION_TAKE_OVER_OUTPUTS,
+    ANNOUNCE_DEFAULTS,
+    CONF_ANNOUNCE_DEFAULTS_SET,
     CONF_HEOS_PLAYER_DISABLED,
     CONF_LEAVE_ACTION,
     CONF_LEAVE_INPUT,
@@ -112,6 +115,23 @@ ECO_CHOICES = ("Off", "On", "Auto")
 
 # bass and treble: the library counts 0..12, the receiver shows -6..+6 dB
 TONE_OFFSET = 6
+
+
+def _noop() -> None:
+    """Do nothing: what a remover is while there is nothing to remove."""
+
+
+def _once(remove: Callable[[], None]) -> Callable[[], None]:
+    """Return a remover that runs once: a second call does nothing."""
+    done = False
+
+    def run() -> None:
+        nonlocal done
+        if not done:
+            done = True
+            remove()
+
+    return run
 
 
 def _choice_key(value: str) -> str:
@@ -198,8 +218,14 @@ class DenonZonePlayer(PlayerProtocol):
         super().__init__(provider, protocol_id)
         self.receiver = receiver
         self.zone = zone
-        self._remove_listener = self._listen(receiver)
+        # set while attached: the receiver's listeners and this player's updates
+        self._remove_listener: Callable[[], None] = _noop
+        self._remove_player_listener: Callable[[], None] = _noop
         self._playback_pending = False
+        # the URL this zone sent to the renderer; another URL there is another controller's
+        self._stream_url: str | None = None
+        # the zone the main player's music plays in, and whether it was on the network
+        self._network_seen: tuple[str, bool] | None = None
         is_main = zone == ZONE_MAIN
         # The main zone controls the player of the receiver's AirPlay and DLNA output, so it
         # is a control protocol. Zone 2 and 3 have no audio protocol of their own: as control
@@ -248,8 +274,6 @@ class DenonZonePlayer(PlayerProtocol):
         self._grouped: set[str] = set()
         # the zones taken out of the group in Music Assistant, while still on the network
         self._released: set[str] = set()
-        self._remove_player_listener: Callable[[], None] = lambda: None
-        receiver.protocols[zone] = self
         self._read_state()
 
     # --- what the players controller reads ---
@@ -350,28 +374,32 @@ class DenonZonePlayer(PlayerProtocol):
             for zone, protocol in self.receiver.protocols.items()
             if zone != self.zone
         }
-        for protocol_id in player_ids_to_remove or []:
-            if found := by_id.get(protocol_id):
-                zone, _ = found
-                self._grouped.discard(zone)
-                self._released.add(zone)
-                self.mass.call_later(
-                    RELEASE_DELAY,
-                    self._switch_off_released,
-                    zone,
-                    task_id=f"{self.protocol_id}_release_{zone}",
-                )
-        for protocol_id in player_ids_to_add or []:
-            if found := by_id.get(protocol_id):
-                zone, protocol = found
-                for other in self.receiver.protocols.values():
-                    other._grouped.discard(zone)
-                self._grouped.add(zone)
-                self._released.discard(zone)
-                self.mass.cancel_timer(f"{self.protocol_id}_release_{zone}")
-                await protocol.give_up_stream()
-                await protocol.join_network()
-        self.refresh()
+        try:
+            for protocol_id in player_ids_to_remove or []:
+                if found := by_id.get(protocol_id):
+                    zone, _ = found
+                    self._grouped.discard(zone)
+                    self._released.add(zone)
+                    self.mass.call_later(
+                        RELEASE_DELAY,
+                        self._switch_off_released,
+                        zone,
+                        task_id=f"{self.protocol_id}_release_{zone}",
+                    )
+            for protocol_id in player_ids_to_add or []:
+                if found := by_id.get(protocol_id):
+                    zone, protocol = found
+                    # a zone moved from another group: that group lets it go without
+                    # switching it off
+                    for other in self.receiver.protocols.values():
+                        other._grouped.discard(zone)
+                        other._released.discard(zone)
+                        self.mass.cancel_timer(f"{other.protocol_id}_release_{zone}")
+                    self._grouped.add(zone)
+                    await protocol.give_up_stream()
+                    await protocol.join_network()
+        finally:
+            self.refresh()
 
     async def get_config_entries(self) -> list[ConfigEntry]:
         """Return the settings of this zone."""
@@ -494,12 +522,17 @@ class DenonZonePlayer(PlayerProtocol):
 
         :param receiver: The receiver object that replaces the old one.
         """
+        attached = self.receiver.protocols.get(self.zone) is self
         self._remove_listener()
-        if self.receiver.protocols.get(self.zone) is self:
+        self._remove_listener = _noop
+        if attached:
             del self.receiver.protocols[self.zone]
         self.receiver = receiver
-        receiver.protocols[self.zone] = self
-        self._remove_listener = self._listen(receiver)
+        # the receiver may answer at another address now
+        self._attr_device_info.ip_address = receiver.host
+        if attached:
+            receiver.protocols[self.zone] = self
+            self._remove_listener = self._listen(receiver)
         self.refresh()
 
     def refresh(self) -> None:
@@ -629,6 +662,8 @@ class DenonZonePlayer(PlayerProtocol):
         """
         if self.zone == ZONE_MAIN:
             raise PlayerCommandFailed(f"{self.display_name} plays over AirPlay or DLNA")
+        # the renderer first: nothing else is stopped or switched off if it does not answer
+        device = await self._renderer()
         await self._stop_receiver_music()
         await self._others_off_network()
         if self.avr.power != "ON":
@@ -642,7 +677,6 @@ class DenonZonePlayer(PlayerProtocol):
         metadata = create_didl_metadata(
             media, url, self.mass.streams.stream_url_serves_as_file(url)
         )
-        device = await self._renderer()
         try:
             if device.can_stop:
                 with contextlib.suppress(*RENDERER_ERRORS):
@@ -651,10 +685,12 @@ class DenonZonePlayer(PlayerProtocol):
             await device.async_wait_for_can_play(10)
             await device.async_play()
         except RENDERER_ERRORS as err:
+            self._forget_renderer()
             raise PlayerCommandFailed(
                 f"{self.display_name}: the receiver did not take the stream: {err}"
             ) from err
         self._streaming = True
+        self._stream_url = url
         self.set_current_media(uri=url, clear_all=True)
         self._attr_playback_state = PlaybackState.PLAYING
         self._attr_elapsed_time = 0
@@ -680,35 +716,44 @@ class DenonZonePlayer(PlayerProtocol):
         if self._streaming:
             with contextlib.suppress(PlayerCommandFailed):
                 await self._renderer_command("stop", "async_stop")
-            self._streaming = False
-            self._attr_playback_state = PlaybackState.IDLE
-            self._attr_current_media = None
-            self.update_state()
+            self._end_stream()
 
     # --- lifecycle ---
 
     async def on_attach(self, player: Player) -> None:
-        """Publish the state the receiver had when it was found."""
+        """Join the receiver's zones, listen to the receiver and publish its state."""
         await super().on_attach(player)
-        self.refresh()
+        self._release_receiver()
+        self.receiver.protocols[self.zone] = self
+        self._remove_listener = self._listen(self.receiver)
         # the zones that hear the music follow the playback of this player
-        self._remove_player_listener()
-        self._remove_player_listener = self.mass.subscribe(
+        unsubscribe = self.mass.subscribe(
             self._on_player_updated, EventType.PLAYER_UPDATED, player.player_id
         )
+        self._remove_player_listener = _once(unsubscribe)
+        self._set_announcement_defaults_once(player)
+        self.refresh()
+
+    async def on_detach(self) -> None:
+        """
+        Leave the receiver's zones: the player was switched off, or the provider unloads.
+
+        A detached zone takes no part in the music of the others; a discovery brings it
+        back once it is wanted again.
+        """
+        self._release_receiver()
+        await super().on_detach()
+        # the zones still there no longer show this one synced
+        self._sync_groups()
 
     def cancel_timers(self) -> None:
-        """Call off the delayed work of this zone: the provider unloads."""
-        for zone in self.receiver.zones:
+        """Call off the delayed work of this zone: it leaves, or the provider unloads."""
+        for zone in self.receiver.avr.zones:
             self.mass.cancel_timer(f"{self.protocol_id}_release_{zone}")
 
     async def on_remove(self) -> None:
         """Stop listening to the receiver when the protocol is removed for good."""
-        self._remove_listener()
-        self._remove_player_listener()
-        self.cancel_timers()
-        if self.receiver.protocols.get(self.zone) is self:
-            del self.receiver.protocols[self.zone]
+        self._release_receiver()
         await super().on_remove()
 
     def hears_network(self) -> bool:
@@ -744,12 +789,8 @@ class DenonZonePlayer(PlayerProtocol):
         if not self._streaming:
             return
         if self.player is not None:
-            with contextlib.suppress(PlayerCommandFailed):
-                await self.mass.players.cmd_stop(self.player.player_id)
-        self._streaming = False
-        self._attr_playback_state = PlaybackState.IDLE
-        self._attr_current_media = None
-        self.update_state()
+            await self._stop_player(self.player)
+        self._end_stream()
         if taken_over and (
             self.get_config_value(CONF_ON_TAKEN_OVER, TAKEN_OVER_LISTEN) == TAKEN_OVER_LEAVE
         ):
@@ -934,6 +975,13 @@ class DenonZonePlayer(PlayerProtocol):
             ]
             self._attr_active_sound_mode = avr.sound_mode
             self._attr_options = self._build_options()
+            self._check_takeover()
+        elif not self._streaming:
+            # a second zone on an input of its own (the TV, the turntable) plays that: it
+            # is reported playing, so Music Assistant neither powers it off as idle nor
+            # takes it for a zone waiting for music
+            external = avr.power == "ON" and not _plays_network(avr, self.receiver.zones[ZONE_MAIN])
+            self._attr_playback_state = PlaybackState.PLAYING if external else PlaybackState.IDLE
         # a zone switched to another input or off no longer hears the music
         self._released = {
             zone
@@ -945,6 +993,34 @@ class DenonZonePlayer(PlayerProtocol):
             for zone in self._grouped
             if zone in self.receiver.protocols and self.receiver.protocols[zone].hears_network()
         }
+
+    def _check_takeover(self) -> None:
+        """
+        End the music of the receiver's player when its zone leaves the network input.
+
+        The receiver's player plays over AirPlay or DLNA, which go on streaming when someone
+        switches the receiver to the TV. Only the change counts, from the network input to
+        another one in the same zone: before the music starts, the zone may still be on the
+        TV while AirPlay switches it over.
+        """
+        zone = self._music_zones()[0]
+        avr = self.receiver.zones[zone]
+        on_network = _plays_network(avr, self.receiver.zones[ZONE_MAIN])
+        seen, self._network_seen = self._network_seen, (zone, on_network)
+        if (
+            seen == (zone, True)
+            and not on_network
+            and avr.power == "ON"
+            and self.player is not None
+            and self.has_music()
+        ):
+            self.logger.info(
+                "%s switched to %s: the music of %s ends",
+                zone,
+                avr.input_func,
+                self.display_name,
+            )
+            self.mass.create_task(self._stop_player(self.player))
 
     def _build_options(self) -> list[PlayerOption]:
         """Return the sound settings the receiver reported, as player options."""
@@ -1143,7 +1219,13 @@ class DenonZonePlayer(PlayerProtocol):
         try:
             await getattr(device, method)()
         except RENDERER_ERRORS as err:
+            self._forget_renderer()
             raise PlayerCommandFailed(f"{self.display_name}: {description} failed: {err}") from err
+
+    def _forget_renderer(self) -> None:
+        """Find the renderer again next time: its address or description may have changed."""
+        if self.receiver.renderer is not None:
+            self.receiver.renderer.forget()
 
     async def _read_stream_state(self) -> None:
         """Read what the renderer plays; the stream ends when the zone leaves the network input."""
@@ -1153,15 +1235,29 @@ class DenonZonePlayer(PlayerProtocol):
             device = await self.receiver.renderer.async_get_device()
             await device.async_update()
         except RENDERER_ERRORS:
+            self._forget_renderer()
             return
         state = device.transport_state
         if not _plays_network(self.avr, self.receiver.zones[ZONE_MAIN]):
             # someone switched the zone to another input or off: the stream is not heard.
             # Any network input counts: the receiver may report the stream under another
             # name than the input selected for it (NET, Online Music for HEOS Music).
-            self._streaming = False
-            self._attr_playback_state = PlaybackState.IDLE
-        elif state == TransportState.PLAYING:
+            self._end_stream()
+            return
+        if (
+            self._stream_url
+            and device.current_track_uri
+            and device.current_track_uri != self._stream_url
+        ):
+            # another controller (the HEOS app, Spotify Connect) took the renderer
+            self.logger.debug("%s: another controller took the renderer", self.display_name)
+            self._end_stream()
+            # the queue ends too, or Music Assistant would restart it as a lost stream;
+            # the stream is marked ended first, so the stop leaves the renderer alone
+            if self.player is not None:
+                await self._stop_player(self.player)
+            return
+        if state == TransportState.PLAYING:
             self._attr_playback_state = PlaybackState.PLAYING
         elif state == TransportState.PAUSED_PLAYBACK:
             self._attr_playback_state = PlaybackState.PAUSED
@@ -1192,7 +1288,32 @@ class DenonZonePlayer(PlayerProtocol):
         self.logger.debug(
             "%s takes the network stream from %s", self.display_name, main.display_name
         )
-        await self.mass.players.cmd_stop(main.player.player_id)
+        await self._stop_player(main.player)
+
+    async def _stop_player(self, player: Player) -> None:
+        """
+        Stop the queue of a player of this receiver, as the server: not as the user.
+
+        The user who started music in one zone may have no access to the player of another
+        zone; the stop is the provider's, not theirs. A stop that fails is logged: the
+        command that led to it goes on.
+
+        :param player: The player to stop.
+        """
+        try:
+            with system_auth_context():
+                await self.mass.players.cmd_stop(player.player_id)
+        except MusicAssistantError as err:
+            self.logger.warning("Could not stop %s: %s", player.name, err)
+
+    def _end_stream(self) -> None:
+        """Mark the stream of this second zone as ended and publish it."""
+        self._streaming = False
+        self._stream_url = None
+        self._attr_playback_state = PlaybackState.IDLE
+        self._attr_current_media = None
+        self._read_state()
+        self.update_state()
 
     async def _others_off_network(self) -> None:
         """
@@ -1203,7 +1324,10 @@ class DenonZonePlayer(PlayerProtocol):
         """
         for zone, protocol in list(self.receiver.protocols.items()):
             if zone != self.zone and zone not in self._grouped:
-                await protocol.leave_music()
+                try:
+                    await protocol.leave_music()
+                except PlayerCommandFailed as err:
+                    self.logger.warning("%s did not leave the music: %s", zone, err)
 
     def _zone_stream_input_or_none(self) -> str | None:
         """Return the input a second zone streams on, or None if it has none."""
@@ -1263,7 +1387,8 @@ class DenonZonePlayer(PlayerProtocol):
         if choice not in self.receiver.zones:
             raise PlayerCommandFailed(f"{self.display_name}: unknown zone {choice}")
         before = self._music_zones()
-        playing = any(
+        # only music from Music Assistant moves: a phone that plays over AirPlay stays
+        playing = self.has_music() and any(
             _plays_network(self.receiver.zones[zone], self.receiver.zones[ZONE_MAIN])
             for zone in before
         )
@@ -1348,3 +1473,35 @@ class DenonZonePlayer(PlayerProtocol):
                 ):
                     urls.append(url)
         return urls
+
+    def _release_receiver(self) -> None:
+        """Stop listening, call off the timers and leave the receiver's zones."""
+        self._remove_listener()
+        self._remove_listener = _noop
+        self._remove_player_listener()
+        self._remove_player_listener = _noop
+        self.cancel_timers()
+        if self.receiver.protocols.get(self.zone) is self:
+            del self.receiver.protocols[self.zone]
+
+    def _set_announcement_defaults_once(self, player: Player) -> None:
+        """
+        Give announcements levels that suit the receiver's volume scale, once.
+
+        Music Assistant's default raises the volume by 85 % of the level: on a scale where
+        each step is one decibel, that is some 30 dB at a normal level. Levels the user
+        set stay; the user can change these like any other.
+
+        :param player: The player of this zone.
+        """
+        if self.get_config_value(CONF_ANNOUNCE_DEFAULTS_SET, False):
+            return
+        config = self.mass.config
+        try:
+            for key, value in ANNOUNCE_DEFAULTS.items():
+                if config.get_player_value(player.player_id, key) is None:
+                    config.set_player_value(player.player_id, key, value)
+        except KeyError:
+            # no config stored for the player yet: next time
+            return
+        config.set_protocol_value(self.protocol_id, CONF_ANNOUNCE_DEFAULTS_SET, True)

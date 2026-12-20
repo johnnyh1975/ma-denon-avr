@@ -24,7 +24,13 @@ DLNA renderer (or a Sendspin bridge on AirPlay).
   Volume, reference level offset, MultEQ; with telnet also display dimmer, sleep timer and ECO
   mode.
 - **Never ends a film**: switching a player off only switches off zones that still play music
-  from the network.
+  from the network. The other way round, switching the receiver to the TV while Music Assistant
+  plays ends Music Assistant's queue, and a zone on the TV or another input of its own shows as
+  playing that input.
+- **Announcements at a sensible level**: the receiver's volume scale is in decibels, so Music
+  Assistant's default (85 % louder) would be far too loud. Each zone player starts with
+  announcements 6 steps (6 dB) above the music, between 30 and 65; change it in the player's
+  announcement settings.
 - **Works next to Home Assistant**: it talks HTTP, which takes any number of clients. Telnet is an
   opt-in setting.
 
@@ -62,11 +68,15 @@ Player settings, under **Receiver**:
   Automatic is right for most receivers.
 - **Take over from the HEOS player**: see above.
 
-Player settings of Zone 2 and Zone 3, under **Zones playing together**:
+Player settings of each zone, under **Zones playing together** (on receivers with more than one
+zone):
 
 - **When this zone stops playing along**: switch off, switch to an input, or do nothing. Only a zone
-  still on the network input is touched.
-- **When the receiver's player starts other music**: play along, or stop playing along.
+  still on the network input is touched. This also applies to the main zone, for example when
+  Zone 2 starts music of its own: the receiver has one network stream, so the main zone would hear
+  it too.
+- **When the receiver's player starts other music** (Zone 2 and Zone 3): play along, or stop
+  playing along.
 
 ## Known issues
 
@@ -74,6 +84,11 @@ Player settings of Zone 2 and Zone 3, under **Zones playing together**:
   DRA-800H) are not supported yet.
 - Dimmer, sleep timer and ECO mode are shown only with telnet, because the receiver reports them
   only there.
+- Switching the receiver's player off while the main zone plays the TV or another input of its own
+  leaves the receiver on, on purpose: music never ends a film.
+- The receiver plays AirPlay from a phone, Spotify Connect and Music Assistant on the same network
+  input and does not say which is which. A zone that starts music of its own switches the other
+  zones on that input off (or as set above), whoever plays there.
 
 Tested on an AVR-X2600H (with HEOS) and an AVR-X2000 (without HEOS). Questions and problems:
 [issues](https://github.com/johnnyh1975/ma-denon-avr/issues).

@@ -23,6 +23,8 @@ from .constants import EXTRA_ZONES, SETTINGS_POLL_EVERY, ZONE_MAIN
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    import httpx
+
     from .player import DenonZonePlayer
     from .renderer import ReceiverRenderer
 
@@ -48,6 +50,7 @@ class DenonReceiver:
         extra_zones: Iterable[str] = (),
         use_telnet: bool = False,
         timeout: float = 5.0,
+        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         """
         Initialize the receiver.
@@ -57,12 +60,22 @@ class DenonReceiver:
         :param extra_zones: The zones besides the main zone to control (Zone2, Zone3).
         :param use_telnet: Whether to hold a telnet connection for instant updates.
         :param timeout: The timeout of a single HTTP request, in seconds.
+        :param http_client: The HTTP client to share. Without one, the library makes a new
+            client for every request, which loads the SSL certificates in the event loop.
         """
         self.host = host
+        # what identifies the receiver: its serial number, else its MAC address, else the host
+        self.receiver_id = host
+        self.mac_address: str | None = None
         self.logger = logger.getChild(host)
         self.use_telnet = use_telnet
         add_zones = {zone: None for zone in extra_zones if zone in EXTRA_ZONES}
         self.avr = DenonAVR(host, add_zones=add_zones or None, timeout=timeout)
+        if http_client is not None:
+            self.avr.set_async_client_getter(lambda: http_client)
+        # the extra zones the receiver does not have: it reports no power for them
+        self._absent_zones: set[str] = set()
+        self._zones_checked = False
         self.available = False
         # the media renderer, the audio path of the second zones; set by the provider
         self.renderer: ReceiverRenderer | None = None
@@ -104,9 +117,12 @@ class DenonReceiver:
 
     @property
     def zones(self) -> dict[str, DenonAVR]:
-        """Return the zones of the receiver, the main zone first."""
+        """Return the zones the receiver has, the main zone first."""
         zones = self.avr.zones
-        return {ZONE_MAIN: zones[ZONE_MAIN], **{k: v for k, v in zones.items() if k != ZONE_MAIN}}
+        return {
+            ZONE_MAIN: zones[ZONE_MAIN],
+            **{k: v for k, v in zones.items() if k != ZONE_MAIN and k not in self._absent_zones},
+        }
 
     @property
     def telnet_connected(self) -> bool:
@@ -163,8 +179,7 @@ class DenonReceiver:
             settings = self._updates_since_settings >= SETTINGS_POLL_EVERY - 1
         async with self._update_lock:
             try:
-                for zone in self.zones.values():
-                    await zone.async_update()
+                await self._async_update_zones()
                 if settings:
                     # these two are read separately and only exist on the main zone
                     await self.avr.async_update_tonecontrol()
@@ -206,11 +221,33 @@ class DenonReceiver:
 
         return remove
 
+    async def _async_update_zones(self) -> None:
+        """
+        Read the state of every zone; after the first read, leave out the absent zones.
+
+        The library makes an object for every configured zone, whether the receiver has it
+        or not; a zone the receiver does not have reports no power.
+        """
+        zones = self.avr.zones if not self._zones_checked else self.zones
+        for name, zone in zones.items():
+            try:
+                await zone.async_update()
+            except UNREACHABLE_ERRORS:
+                raise
+            except DenonAvrError as err:
+                # one zone that rejects the read must not stop the others
+                self.logger.debug("Update of %s incomplete: %s", name, err)
+        if not self._zones_checked:
+            self._absent_zones = {
+                name for name, zone in zones.items() if name != ZONE_MAIN and zone.power is None
+            }
+            self._zones_checked = True
+
     async def _async_telnet_connect(self) -> None:
         """Open the telnet connection; the HTTP poll stands in while that fails."""
         try:
             await self.avr.async_telnet_connect()
-        except (*UNREACHABLE_ERRORS, DenonAvrError) as err:
+        except Exception as err:  # noqa: BLE001 - runs as a task: nothing else would log it
             self.logger.info(
                 "Telnet is not available (%s); another controller may hold the only "
                 "telnet connection. Falling back to polling over HTTP",
