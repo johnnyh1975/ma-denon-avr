@@ -37,24 +37,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # the matrix value reaches the script through the environment, never spliced into it
-      - name: Pick the server commit
-        id: ref
+      # Both server checkouts name their ref literally: CodeQL counts a ref computed at run
+      # time as untrusted on the scheduled run (cache poisoning). The pinned commit is the
+      # one in MA_SERVER_REF; the next step fails when the two differ.
+      - name: The pinned commit is the one in MA_SERVER_REF
+        if: matrix.server_ref == 'pinned'
         env:
-          SERVER_REF: ${{ matrix.server_ref }}
+          PINNED: e57ec8e954828f03feb921a6ea6180759cebc85b
         run: |
-          if [ "$SERVER_REF" = "pinned" ]; then
-            echo "ref=$(cat MA_SERVER_REF)" >> "$GITHUB_OUTPUT"
-          else
-            echo "ref=dev" >> "$GITHUB_OUTPUT"
+          if [ "$(tr -d '[:space:]' < MA_SERVER_REF)" != "$PINNED" ]; then
+            echo "::error::MA_SERVER_REF and the pinned commit in ci.yml differ: update both."
+            exit 1
           fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the server at the pinned commit
+        if: matrix.server_ref == 'pinned'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: music-assistant/server
-          ref: ${{ steps.ref.outputs.ref }}
+          ref: e57ec8e954828f03feb921a6ea6180759cebc85b
           path: server
           persist-credentials: false
+      - name: Check out the server's dev branch
+        if: matrix.server_ref == 'dev'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: music-assistant/server
+          ref: dev
+          path: server
+          persist-credentials: false
+      # no cache: this job runs code of another repository (the server, dev on the weekly
+      # run) on the default branch, and a cache written here would be read by the release
+      # gate (CodeQL: cache poisoning)
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
       - name: Install the server with its test dependencies
         working-directory: server
         run: |
