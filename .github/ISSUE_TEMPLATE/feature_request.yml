@@ -1,0 +1,28 @@
+name: Feature request
+description: Something the provider should be able to do.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        A security vulnerability? Please report it
+        [privately](https://github.com/johnnyh1975/ma-denon-avr/security/advisories/new),
+        not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like to do?
+      description: The task you want to achieve, not only the control you are missing.
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Receiver model
+    validations:
+      required: true
+  - type: textarea
+    id: protocol
+    attributes:
+      label: Protocol details (optional)
+      description: If you know the telnet or HTTP command or the setting in the receiver's setup menu, name it here.

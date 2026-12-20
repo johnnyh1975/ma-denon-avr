@@ -1,0 +1,100 @@
+name: Release
+
+# Publishes a GitHub release, which is what the Music Assistant community catalog installs
+# from. Two ways to run it (as in Denon AVR Plus and Roomba+):
+# 1. Actions tab -> Release -> "Run workflow" -> enter a tag (v0.1.0). The tag is created at
+#    the commit of the branch selected in the dropdown.
+# 2. Push a tag matching v*.*.*.
+#
+# Before running it, commit release-notes/<tag>.md: its text is the release body, which
+# the catalog shows as "What's new". A tag with a/b/rc after the patch number (v0.2.0b1)
+# becomes a pre-release; the catalog offers only full releases.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.1.0)."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check the tag and its notes
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # the tag reaches the script through the environment, never spliced into it, and must
+      # look like a version: anything else would run as shell (zizmor: template injection)
+      - name: Derive the version from the tag
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]; then
+            echo "::error::Tag '$TAG' does not look like a version (v1.2.3, v1.2.3b4)."
+            exit 1
+          fi
+          if [[ "$TAG" =~ (a|b|rc)[0-9]+$ ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+      - name: Require the release notes
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if [ ! -s "release-notes/${TAG}.md" ]; then
+            echo "::error::No release-notes/${TAG}.md: commit the release notes before releasing."
+            exit 1
+          fi
+
+  # release gate: the full CI, catalog checks included, on the commit being released
+  ci:
+    name: Release gate
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Publish the release
+    needs: [version, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      # the release and its tag
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # with the runner's own gh: no third-party action gets the write token
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          flags=()
+          if [ "$PRERELEASE" = "true" ]; then
+            flags+=(--prerelease)
+          fi
+          # the tag goes on the commit this run tested, not on whatever main is now
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$TAG" --notes-file "release-notes/${TAG}.md" "${flags[@]}"

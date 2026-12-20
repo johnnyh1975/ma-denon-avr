@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/johnnyh1975/ma-denon-avr/security/advisories/new
+    about: Anything that should not be public. Privately, please, not as an issue (SECURITY.md).
+  - name: Documentation
+    url: https://github.com/johnnyh1975/ma-denon-avr#readme
+    about: Install, settings, known issues.
+  - name: Home Assistant integration (Denon AVR Plus)
+    url: https://github.com/johnnyh1975/ha_denonavr_plus
+    about: A problem with the receiver in Home Assistant rather than in Music Assistant.

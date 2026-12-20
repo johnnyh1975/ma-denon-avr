@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # The workflow files themselves (actions/checkout, setup-uv, CodeQL, ...). The provider's
+  # own requirements are ranges in denon_avr/manifest.json that the server resolves, and the
+  # shipped library in denon_avr/_vendor is updated by hand (see its README).
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # a new version waits a week: a compromised release is usually found and pulled by then
+    cooldown:
+      default-days: 7

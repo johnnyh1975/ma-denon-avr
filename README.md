@@ -121,7 +121,18 @@ cd ma-server && scripts/setup.sh && source .venv/bin/activate
 pytest tests/providers/denon_avr
 ```
 
-CI also runs the checks of the community catalog on every push.
+CI also runs the checks of the community catalog on every push, and once a week against the
+server's dev branch. CodeQL scans the provider and the workflows; Dependabot keeps the pinned
+actions current.
+
+### Release
+
+1. Commit `release-notes/vX.Y.Z.md`: its text becomes the release body, which the marketplace
+   shows as "What's new".
+2. Actions tab → **Release** → **Run workflow** → enter the tag (`v0.1.0`). The workflow checks the
+   tag, runs the full CI (catalog checks included) as a gate, and creates the release and its tag
+   on the tested commit. A tag such as `v0.2.0b1` becomes a pre-release, which the catalog does
+   not offer.
 
 ### Try it on real receivers
 

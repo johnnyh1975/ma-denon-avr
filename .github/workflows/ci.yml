@@ -1,34 +1,60 @@
 name: CI
 
+# The provider is tested inside a checkout of the Music Assistant server, as the
+# server's own tests use its scenario harness: once against the commit it was last
+# tested with (MA_SERVER_REF) and once against the server's dev branch. The weekly run
+# catches a change on dev that breaks the provider before users of the nightly channel
+# do. The release workflow calls this workflow as its gate.
+
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 4 * * 1"  # Mondays
+  workflow_dispatch:
+  workflow_call:
+
+# The workflow token reads only; no job here needs more.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
+    name: Tests and server checks (${{ matrix.server_ref }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         # the commit the provider was last tested against, and the server's current dev branch
         server_ref: [pinned, dev]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # the matrix value reaches the script through the environment, never spliced into it
       - name: Pick the server commit
         id: ref
+        env:
+          SERVER_REF: ${{ matrix.server_ref }}
         run: |
-          if [ "${{ matrix.server_ref }}" = "pinned" ]; then
+          if [ "$SERVER_REF" = "pinned" ]; then
             echo "ref=$(cat MA_SERVER_REF)" >> "$GITHUB_OUTPUT"
           else
             echo "ref=dev" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: music-assistant/server
           ref: ${{ steps.ref.outputs.ref }}
           path: server
-      - uses: astral-sh/setup-uv@v6
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install the server with its test dependencies
         working-directory: server
         run: |
@@ -64,10 +90,11 @@ jobs:
           pytest tests/providers/denon_avr -q
 
   # the checks the community catalog runs on every release: the manifest, the requirements
-  # against a channel and loading the provider in the server image of that channel
+  # against a channel and loading the provider in the server image of that channel. Kept on
+  # @main on purpose: it is the catalog's own, current contract.
   catalog:
     name: Catalog checks
-    uses: music-assistant/community-catalog/.github/workflows/check-provider.yml@main
+    uses: music-assistant/community-catalog/.github/workflows/check-provider.yml@main # zizmor: ignore[unpinned-uses]
     with:
       folder: denon_avr
       channel: nightly
