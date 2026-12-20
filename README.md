@@ -15,6 +15,11 @@ DLNA renderer (or a Sendspin bridge on AirPlay).
   music there, ungroup it to stop. The receiver has one network stream, so the zones share it; the
   last player to start wins it.
 - **Zone 2 and Zone 3 can play by themselves**, over the receiver's media renderer.
+- **AirPlay or full quality**: the receiver's player plays over AirPlay by default, so it joins
+  groups with HomePods and other AirPlay speakers without a gap. For lossless up to 192 kHz/24 bit
+  when it plays alone, add the DLNA player provider and pick DLNA as the player's preferred output
+  (player settings, "Preferred output protocol"). In a group, Music Assistant then switches to a
+  protocol all members share (AirPlay, or Sendspin), which takes a few seconds.
 - **Sound settings as player options**: tone control with bass and treble, Dynamic EQ, Dynamic
   Volume, reference level offset, MultEQ; with telnet also display dimmer, sleep timer and ECO
   mode.
@@ -28,7 +33,7 @@ DLNA renderer (or a Sendspin bridge on AirPlay).
 1. In Music Assistant, open the **Marketplace**, enable the community catalog (admin only) and
    install **Denon & Marantz AVR**.
 2. Make sure the **AirPlay** player provider is added as well: it carries the audio to the main
-   zone.
+   zone. Add **DLNA** too for full quality (see Features).
 3. Receivers are found on the network and appear in the player list, usually within a minute. If a
    receiver does not appear, add its IP address in the provider settings.
 

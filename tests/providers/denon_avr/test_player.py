@@ -24,7 +24,7 @@ from music_assistant_models.enums import (
 )
 from music_assistant_models.errors import PlayerCommandFailed
 
-from music_assistant.constants import CONF_PLAYERS
+from music_assistant.constants import CONF_PLAYERS, CONF_PREFERRED_OUTPUT_PROTOCOL
 from music_assistant.providers.denon_avr.constants import (
     CONF_LEAVE_ACTION,
     CONF_LEAVE_INPUT,
@@ -270,6 +270,35 @@ async def test_airplay_is_preferred_over_dlna(scenario: Scenario) -> None:
 
     assert player.active_output_protocol == airplay_receiver.protocol_id
     assert renderer.commands == []
+
+
+async def test_dlna_plays_in_full_quality_when_the_user_prefers_it(scenario: Scenario) -> None:
+    """
+    With DLNA as preferred output, the receiver plays over its own renderer alone.
+
+    The renderer is what HEOS plays over inside the receiver: lossless up to 192 kHz/24 bit,
+    where AirPlay stays at 44.1 kHz/16 bit. Volume and power still go to the receiver.
+    """
+    zone, airplay_receiver, fakes = await _receiver_with_airplay(scenario)
+    dlna = await scenario.add_provider("dlna")
+    renderer = dlna.protocol("uuid:avr", "Living Room", role="audio", identifiers=AVR_IDS)
+    await scenario.register(renderer)
+    await scenario.idle()
+    player = _player(zone)
+    await scenario.mass.config.save_player_config(
+        player.player_id, {CONF_PREFERRED_OUTPUT_PROTOCOL: renderer.protocol_id}
+    )
+    await scenario.idle()
+
+    await scenario.play(player.player_id)
+    await scenario.mass.players.cmd_volume_set(player.player_id, 50)
+    await scenario.idle()
+
+    assert player.active_output_protocol == renderer.protocol_id
+    assert [command[0] for command in renderer.commands] == ["play_media"]
+    assert airplay_receiver.commands == []
+    fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(-30.0)
+    assert not any(command[0] == "volume_set" for command in renderer.commands)
 
 
 async def test_a_sendspin_bridge_on_airplay_joins_the_receiver(scenario: Scenario) -> None:
