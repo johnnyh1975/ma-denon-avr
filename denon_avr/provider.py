@@ -6,14 +6,14 @@ import asyncio
 import re
 from typing import cast
 
-from denonavr import async_discover
-from denonavr.exceptions import DenonAvrError
 from music_assistant_models.config_entries import ConfigEntry, ConfigValueOption
 from music_assistant_models.enums import ConfigEntryType
 
 from music_assistant.helpers.util import get_mac_address, is_valid_mac_address
 from music_assistant.models.player_provider import PlayerProvider
 
+from ._vendor.denonavr import async_discover
+from ._vendor.denonavr.exceptions import DenonAvrError
 from .constants import (
     CONF_EXTRA_ZONES,
     CONF_MANUAL_IPS,

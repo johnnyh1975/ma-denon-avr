@@ -46,14 +46,17 @@ jobs:
           python -m scripts.gen_requirements_all
           python -m scripts.build_translations
           for check in check_config_entries check_manifests check_provider_icons \
-                       check_translatable_labels check_method_order check_blocking_io \
-                       check_datetime_helpers; do
+                       check_translatable_labels check_blocking_io check_datetime_helpers; do
             python -m scripts.$check music_assistant/providers/denon_avr
           done
-          ruff check music_assistant/providers/denon_avr tests/providers/denon_avr
-          ruff format --check music_assistant/providers/denon_avr tests/providers/denon_avr
-          mypy music_assistant/providers/denon_avr tests/providers/denon_avr
-          codespell --skip "*/translations/*" music_assistant/providers/denon_avr tests/providers/denon_avr
+          # the method order of the shipped library is its own: check without it
+          mv music_assistant/providers/denon_avr/_vendor /tmp/denon_avr_vendor
+          python -m scripts.check_method_order
+          mv /tmp/denon_avr_vendor music_assistant/providers/denon_avr/_vendor
+          ruff check --exclude "*/_vendor/*" music_assistant/providers/denon_avr tests/providers/denon_avr
+          ruff format --check --exclude "*/_vendor/*" music_assistant/providers/denon_avr tests/providers/denon_avr
+          mypy --exclude "/_vendor/" music_assistant/providers/denon_avr tests/providers/denon_avr
+          codespell --skip "*/translations/*,*/_vendor/*" music_assistant/providers/denon_avr tests/providers/denon_avr
       - name: Tests
         working-directory: server
         run: |

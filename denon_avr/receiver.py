@@ -16,9 +16,8 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from denonavr import DenonAVR
-from denonavr.exceptions import AvrNetworkError, AvrTimoutError, DenonAvrError
-
+from ._vendor.denonavr import DenonAVR
+from ._vendor.denonavr.exceptions import AvrNetworkError, AvrTimoutError, DenonAvrError
 from .constants import EXTRA_ZONES, SETTINGS_POLL_EVERY, ZONE_MAIN
 
 if TYPE_CHECKING:

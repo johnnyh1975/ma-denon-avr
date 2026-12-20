@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from music_assistant.providers.denon_avr import provider as provider_module
@@ -53,7 +53,7 @@ async def _setup(receiver: DenonReceiver) -> None:
             # this receiver has a Zone 2, but no Zone 3: that one reports nothing
             zones[zone] = _fake_zone(power="STANDBY" if zone == "Zone2" else None)
     zones["Main"].zones = zones
-    receiver.avr = zones["Main"]
+    receiver.avr = cast("Any", zones["Main"])
     receiver.available = True
 
 

@@ -16,7 +16,6 @@ from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, cast
 
 from async_upnp_client.profiles.dlna import TransportState
-from denonavr.exceptions import AvrCommandError, DenonAvrError
 from music_assistant_models.config_entries import (
     ConfigActionResult,
     ConfigEntry,
@@ -51,6 +50,7 @@ from music_assistant.helpers.upnp import create_didl_metadata
 from music_assistant.helpers.util import is_valid_mac_address, normalize_mac_for_matching
 from music_assistant.models.player_protocol import PlayerProtocol
 
+from ._vendor.denonavr.exceptions import AvrCommandError, DenonAvrError
 from .constants import (
     ACTION_TAKE_OVER_OUTPUTS,
     CONF_HEOS_PLAYER_DISABLED,
@@ -95,11 +95,11 @@ from .renderer import RENDERER_ERRORS
 
 if TYPE_CHECKING:
     from async_upnp_client.profiles.dlna import DmrDevice
-    from denonavr import DenonAVR
     from music_assistant_models.event import MassEvent
 
     from music_assistant.models.player import Player, PlayerMedia
 
+    from ._vendor.denonavr import DenonAVR
     from .provider import DenonAvrProvider
     from .receiver import DenonReceiver
 

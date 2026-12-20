@@ -112,9 +112,7 @@ if [[ "${os}" == "Darwin" ]]; then
   echo "python may accept incoming connections: allow both, or no receiver is found or plays."
 fi
 # The provider goes in as one of the server's own providers (a link, so a newer state of this
-# repository is used at the next start). As a community provider it would not load: the
-# community catalog installs wheels only, and denonavr needs netifaces, which has none for
-# Python 3.14.
+# repository is used at the next start).
 ln -sfn "${here}/denon_avr" \
   "${server}/music_assistant/providers/denon_avr"
 cd "${server}"

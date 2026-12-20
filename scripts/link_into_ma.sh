@@ -18,4 +18,14 @@ for pair in denon_avr:music_assistant/providers/denon_avr \
     cp -r "${here}/${ours}" "${ma}/${theirs}"
   fi
 done
+# mypy reads the shipped library as untyped, as it did as an installed package, the way the
+# server treats its own vendored code
+if ! grep -q "denon_avr._vendor" "${ma}/pyproject.toml"; then
+  cat >> "${ma}/pyproject.toml" <<'TOML'
+
+[[tool.mypy.overrides]]
+follow_imports = "skip"
+module = ["music_assistant.providers.denon_avr._vendor.*"]
+TOML
+fi
 echo "Provider and tests are in ${ma}. Tested against server commit $(cat "${here}/MA_SERVER_REF")."
