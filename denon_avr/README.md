@@ -79,12 +79,20 @@ network stream: a zone on them is never switched off or grouped as Music Assista
 provider reports such inputs (and TV, Phono and the like) as the player's source and trusts them.
 The main zone's protocol is a control protocol, which reports no playback state of its own, so
 Music Assistant can not see a takeover there by itself: when the zone of the receiver's player goes
-from a network input to another input while Music Assistant's music plays, the provider stops the
-player's queue (only that change counts, so music that starts while the TV still plays goes on). A
+from a network input to another input while that player plays Music Assistant's music by itself,
+the provider stops the player's queue (only that change counts, so music that starts while the TV
+still plays goes on). As a member of a group the player plays nothing of its own, so this does not
+fire there yet. A
 second zone on an input of its own reports that input as playing, so Music Assistant treats it as a
 takeover, does not power the zone off as idle, and ends the zone's queue. When another app (the
 HEOS app, Spotify Connect) takes the renderer that a zone streams to, the provider sees another URI
-there and ends the zone's queue without stopping the app.
+there (one that is not on Music Assistant's stream server) and ends the zone's queue without
+stopping the app.
+
+An announcement to a second zone plays over the renderer like other media, but it neither stops
+the receiver's player nor switches other zones off; while another zone plays music from Music
+Assistant it is refused, as it would take that zone's stream and Music Assistant restores only the
+announced zone afterwards.
 
 A second zone on "Source" plays what the main zone plays: while that is the network, it shows
 synced to the receiver's player too.

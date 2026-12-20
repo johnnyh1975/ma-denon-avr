@@ -14,9 +14,10 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from async_upnp_client.exceptions import UpnpError
 from async_upnp_client.profiles.dlna import TransportState
-from music_assistant_models.enums import PlaybackState, PlayerFeature
+from music_assistant_models.enums import MediaType, PlaybackState, PlayerFeature
 from music_assistant_models.errors import InsufficientPermissions, PlayerCommandFailed
 
 from music_assistant.constants import (
@@ -193,13 +194,39 @@ async def test_a_renderer_that_does_not_answer_changes_nothing(scenario: Scenari
     main.refresh()
 
     try:
-        await extra[ZONE_2].play_media(cast("Any", SimpleNamespace(title="x", uri="x")))
+        await extra[ZONE_2].play_media(
+            cast("Any", SimpleNamespace(title="x", uri="x", media_type=MediaType.TRACK))
+        )
     except PlayerCommandFailed:
         pass
     else:
         raise AssertionError("play_media should fail without a renderer")
     fakes[ZONE_MAIN].async_power_off.assert_not_awaited()
     fakes[ZONE_2].async_power_on.assert_not_awaited()
+
+
+async def test_an_announcement_in_zone_2_leaves_the_receivers_music(scenario: Scenario) -> None:
+    """A doorbell to Zone 2 must not stop the music of the receiver's player."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    player_id = _player(main).player_id
+    await scenario.play(player_id)
+    fakes[ZONE_MAIN].input_func = "AirPlay"
+    main.refresh()
+
+    announcement = cast(
+        "Any", SimpleNamespace(title="Doorbell", uri="x", media_type=MediaType.ANNOUNCEMENT)
+    )
+    with pytest.raises(PlayerCommandFailed):
+        await extra[ZONE_2].play_media(announcement)
+    await scenario.idle()
+
+    renderer.async_play.assert_not_awaited()
+    fakes[ZONE_MAIN].async_power_off.assert_not_awaited()
+    assert _queue_state(scenario, player_id) == PlaybackState.PLAYING
 
 
 # --- zones the receiver does not have ---

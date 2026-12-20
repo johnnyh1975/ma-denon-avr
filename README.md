@@ -24,9 +24,9 @@ DLNA renderer (or a Sendspin bridge on AirPlay).
   Volume, reference level offset, MultEQ; with telnet also display dimmer, sleep timer and ECO
   mode.
 - **Never ends a film**: switching a player off only switches off zones that still play music
-  from the network. The other way round, switching the receiver to the TV while Music Assistant
-  plays ends Music Assistant's queue, and a zone on the TV or another input of its own shows as
-  playing that input.
+  from the network. The other way round, switching the receiver to the TV while its player plays
+  Music Assistant's music by itself ends that queue (not yet while the receiver's player is a
+  member of a group), and a zone on the TV or another input of its own shows as playing that input.
 - **Announcements at a sensible level**: the receiver's volume scale is in decibels, so Music
   Assistant's default (85 % louder) would be far too loud. Each zone player starts with
   announcements 6 steps (6 dB) above the music, between 30 and 65; change it in the player's
@@ -89,6 +89,10 @@ zone):
 - The receiver plays AirPlay from a phone, Spotify Connect and Music Assistant on the same network
   input and does not say which is which. A zone that starts music of its own switches the other
   zones on that input off (or as set above), whoever plays there.
+- An announcement to Zone 2 or Zone 3 while another zone plays music from Music Assistant is
+  refused: it would take the receiver's one network stream. Announce on the receiver's player.
+- Switching the receiver to the TV while its player is a member of a group (for example led by an
+  AirPlay speaker) does not end the music yet.
 
 Tested on an AVR-X2600H (with HEOS) and an AVR-X2000 (without HEOS). Questions and problems:
 [issues](https://github.com/johnnyh1975/ma-denon-avr/issues).

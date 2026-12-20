@@ -25,6 +25,7 @@ from music_assistant_models.enums import (
     ConfigEntryType,
     EventType,
     IdentifierType,
+    MediaType,
     PlaybackState,
     PlayerFeature,
     ProtocolRole,
@@ -222,7 +223,8 @@ class DenonZonePlayer(PlayerProtocol):
         self._remove_listener: Callable[[], None] = _noop
         self._remove_player_listener: Callable[[], None] = _noop
         self._playback_pending = False
-        # the URL this zone sent to the renderer; another URL there is another controller's
+        # the URL this zone sent to the renderer; a URL there that is not Music Assistant's
+        # is another controller's
         self._stream_url: str | None = None
         # the zone the main player's music plays in, and whether it was on the network
         self._network_seen: tuple[str, bool] | None = None
@@ -417,6 +419,14 @@ class DenonZonePlayer(PlayerProtocol):
                 ],
             ),
             *self._zone_config_entries(inputs),
+            # kept by the provider itself; declared so the stored value is read back
+            ConfigEntry(
+                key=CONF_ANNOUNCE_DEFAULTS_SET,
+                type=ConfigEntryType.BOOLEAN,
+                default_value=False,
+                required=False,
+                hidden=True,
+            ),
             *(
                 [
                     ConfigEntry(
@@ -662,10 +672,20 @@ class DenonZonePlayer(PlayerProtocol):
         """
         if self.zone == ZONE_MAIN:
             raise PlayerCommandFailed(f"{self.display_name} plays over AirPlay or DLNA")
-        # the renderer first: nothing else is stopped or switched off if it does not answer
-        device = await self._renderer()
-        await self._stop_receiver_music()
-        await self._others_off_network()
+        if media.media_type == MediaType.ANNOUNCEMENT:
+            # an announcement must not end the music of another zone: Music Assistant
+            # restores only this zone afterwards, and the receiver has one network stream
+            if self._other_zone_has_music():
+                raise PlayerCommandFailed(
+                    f"{self.display_name}: the receiver's network stream plays music in "
+                    "another zone; announce on the receiver's player instead"
+                )
+            device = await self._renderer()
+        else:
+            # the renderer first: nothing else is stopped or switched off if it does not answer
+            device = await self._renderer()
+            await self._stop_receiver_music()
+            await self._others_off_network()
         if self.avr.power != "ON":
             await self._command("power on", self.avr.async_power_on())
         stream_input = self._zone_stream_input()
@@ -1244,11 +1264,8 @@ class DenonZonePlayer(PlayerProtocol):
             # name than the input selected for it (NET, Online Music for HEOS Music).
             self._end_stream()
             return
-        if (
-            self._stream_url
-            and device.current_track_uri
-            and device.current_track_uri != self._stream_url
-        ):
+        uri = device.current_track_uri
+        if self._stream_url and uri and not uri.startswith(self.mass.streams.base_url):
             # another controller (the HEOS app, Spotify Connect) took the renderer
             self.logger.debug("%s: another controller took the renderer", self.display_name)
             self._end_stream()
@@ -1305,6 +1322,14 @@ class DenonZonePlayer(PlayerProtocol):
                 await self.mass.players.cmd_stop(player.player_id)
         except MusicAssistantError as err:
             self.logger.warning("Could not stop %s: %s", player.name, err)
+
+    def _other_zone_has_music(self) -> bool:
+        """Return whether another zone of the receiver plays music from Music Assistant."""
+        return any(
+            protocol.has_music()
+            for zone, protocol in self.receiver.protocols.items()
+            if zone != self.zone
+        )
 
     def _end_stream(self) -> None:
         """Mark the stream of this second zone as ended and publish it."""

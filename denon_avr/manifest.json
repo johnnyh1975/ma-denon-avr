@@ -8,10 +8,12 @@
     "@johnnyh1975"
   ],
   "credits": [
-    "[denonavr](https://github.com/ol-iver/denonavr) (MIT), shipped in _vendor/ with the ifaddr change of its pull request 412"
+    "[denonavr](https://github.com/ol-iver/denonavr) (MIT), shipped in _vendor/ with the ifaddr change of its pull request 412",
+    "[async_upnp_client](https://github.com/StevenLooman/async_upnp_client) for the media renderer of the zones"
   ],
   "requirements": [
     "asyncstdlib>=3.10.2",
+    "async-upnp-client>=0.49.1",
     "attrs>=21.2.0",
     "defusedxml>=0.7.1",
     "ftfy>=6.1.1",
