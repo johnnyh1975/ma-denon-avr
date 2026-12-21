@@ -3,8 +3,10 @@ name: Release
 # Publishes a GitHub release, which is what the Music Assistant community catalog installs
 # from. Two ways to run it (as in Denon AVR Plus and Roomba+):
 # 1. Actions tab -> Release -> "Run workflow" -> enter a tag (v0.1.0). The tag is created at
-#    the commit of the branch selected in the dropdown.
-# 2. Push a tag matching v*.*.*.
+#    the commit of the branch selected in the dropdown, which must be main.
+# 2. Push a tag matching v*.*.* on a commit of main.
+#
+# Either way, a commit that isn't on main is refused. Tags are never moved or deleted.
 #
 # Before running it, commit release-notes/<tag>.md: its text is the release body, which
 # the catalog shows as "What's new". A tag with a/b/rc after the patch number (v0.2.0b1)
@@ -34,6 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # the whole history with origin/main, for the check that the tag is on main
+          fetch-depth: 0
           persist-credentials: false
       # the tag reaches the script through the environment, never spliced into it, and must
       # look like a version: anything else would run as shell (zizmor: template injection)
@@ -58,6 +62,14 @@ jobs:
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+      # a release is cut only from main: a tag pushed on another branch, or a run started
+      # from another branch, stops here
+      - name: Refuse a tag that isn't on main
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$TAG is not on main"; exit 1; }
       - name: Require the release notes
         env:
           TAG: ${{ steps.version.outputs.tag }}

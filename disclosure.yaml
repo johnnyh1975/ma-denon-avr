@@ -1,0 +1,76 @@
+# yaml-language-server: $schema=.github/disclosure.schema.json
+# disclosure.yaml for the Denon/Marantz provider of Music Assistant (denon_avr).
+# Spec: https://ha-barkley.github.io/disclosure/
+# Checked against a copy of version 1 of the schema in .github/disclosure.schema.json.
+#
+# The provider runs inside the Music Assistant server (on its own or as a Home Assistant
+# app), so "home_assistant" as the source stands for that server. It talks only to the
+# receivers on the home network. The ports are in denon_avr/_vendor/denonavr/const.py and
+# api.py.
+version: 1
+
+connections:
+  - destination_set_by: setup
+    source: home_assistant
+    purpose: Reads and sets power, volume, input and sound settings of each zone (goform and AppCommand XML).
+    run_by: user
+    network: home
+    encrypted: never
+    when: always
+    sends: []
+    note: >-
+      Plain HTTP on port 80 or 8080, depending on the model. The address comes from an SSDP
+      answer or from "Receivers by IP address".
+  - destination_set_by: setup
+    source: home_assistant
+    port: 23
+    purpose: Instant updates and commands over the receiver's telnet interface.
+    run_by: user
+    network: home
+    encrypted: never
+    when: setting
+    setting: Instant updates over telnet
+    on_by_default: false
+  - destination: 239.255.255.250
+    source: home_assistant
+    port: 1900
+    purpose: Finds Denon and Marantz receivers and their media renderers on the local network (SSDP).
+    run_by: user
+    network: home
+    encrypted: never
+    when: setting
+    setting: Find receivers on the network
+    on_by_default: true
+    sends: []
+    note: >-
+      The media renderer search also goes to a receiver's own address (unicast) before the
+      multicast group, whatever the setting says.
+  - destination_set_by: server_reply
+    source: home_assistant
+    purpose: Plays Music Assistant's stream in Zone 2 or Zone 3 through the receiver's UPnP/DLNA media renderer.
+    run_by: user
+    network: home
+    encrypted: never
+    when: user_action
+    sends: []
+    note: >-
+      The address and port come from the renderer's SSDP answer (port 60006 on HEOS models).
+      The receiver then fetches the audio from Music Assistant's own stream server.
+
+links:
+  - host: github.com
+    purpose: Documentation and support links of the provider.
+
+credentials: []
+
+login_tokens: []
+
+home_assistant_access: []
+
+embedded_keys: []
+
+telemetry: []
+
+compiled_code: []
+
+runtime_downloads: []
