@@ -129,6 +129,7 @@ async def test_a_receiver_at_a_new_address_replaces_the_old_connection() -> None
         old = provider._receivers["192.168.1.60"]
         # the receiver no longer answers at its old address
         old.available = False
+        old.async_update = AsyncMock(side_effect=OSError("host is down"))  # type: ignore[method-assign]
 
         provider.config.get_value = lambda key, default=None: {  # type: ignore[method-assign,assignment,return-value]
             CONF_SSDP_DISCOVERY: False,
@@ -142,3 +143,128 @@ async def test_a_receiver_at_a_new_address_replaces_the_old_connection() -> None
     assert protocol.receiver.host == "192.168.1.61"
     assert list(provider._receivers) == ["192.168.1.61"]
     close.assert_awaited_once()
+
+
+def _second_address_config(provider: DenonAvrProvider) -> None:
+    """Point the settings at 192.168.1.61, the receiver's second or new address."""
+    provider.config.get_value = lambda key, default=None: {  # type: ignore[method-assign,assignment,return-value]
+        CONF_SSDP_DISCOVERY: False,
+        CONF_MANUAL_IPS: ["192.168.1.61"],
+        CONF_EXTRA_ZONES: [],
+        CONF_USE_TELNET: False,
+    }.get(key, default)
+
+
+async def _setup_anywhere(receiver: DenonReceiver) -> None:
+    """Stand in for a receiver that answers at any address."""
+    host = receiver.host
+    receiver.host = "192.168.1.60"
+    await _setup(receiver)
+    receiver.host = host
+
+
+async def test_a_stale_available_flag_does_not_block_a_new_address() -> None:
+    """Nothing polled the old connection: it is asked once, and the new address wins."""
+    provider, _ = _provider(**{CONF_SSDP_DISCOVERY: False, CONF_MANUAL_IPS: ["192.168.1.60"]})
+    with (
+        patch.object(provider_module, "get_mac_address", AsyncMock(return_value=None)),
+        patch.object(DenonReceiver, "async_setup", _setup_anywhere),
+        patch.object(DenonReceiver, "async_close", AsyncMock()),
+    ):
+        await provider.discover_players()
+        old = provider._receivers["192.168.1.60"]
+        # still marked available, but the receiver moved
+        assert old.available
+        old.async_update = AsyncMock(side_effect=OSError("host is down"))  # type: ignore[method-assign]
+        _second_address_config(provider)
+        await provider.discover_players()
+
+    old.async_update.assert_awaited_once()
+    assert "192.168.1.61" in provider._receivers
+
+
+async def test_a_second_address_opens_no_telnet() -> None:
+    """The same receiver under a second address is dropped before telnet would connect."""
+    provider, _ = _provider(**{CONF_SSDP_DISCOVERY: False, CONF_MANUAL_IPS: ["192.168.1.60"]})
+    start = AsyncMock()
+    with (
+        patch.object(provider_module, "get_mac_address", AsyncMock(return_value=None)),
+        patch.object(DenonReceiver, "async_setup", _setup_anywhere),
+        patch.object(DenonReceiver, "async_close", AsyncMock()),
+        patch.object(DenonReceiver, "async_update", AsyncMock()),
+        patch.object(DenonReceiver, "async_start_telnet", start),
+    ):
+        await provider.discover_players()
+        assert start.await_count == 1
+        _second_address_config(provider)
+        await provider.discover_players()
+
+    # the old connection answers: the second one is closed, and no second telnet session
+    assert list(provider._receivers) == ["192.168.1.60"]
+    assert start.await_count == 1
+
+
+async def test_a_receiver_whose_players_are_all_off_is_not_kept() -> None:
+    """With every player of a receiver switched off, its connection is closed again."""
+    provider, mass = _provider(**{CONF_SSDP_DISCOVERY: False, CONF_MANUAL_IPS: ["192.168.1.60"]})
+    mass.players.wants_protocol = MagicMock(return_value=False)
+    close = AsyncMock()
+    start = AsyncMock()
+    with (
+        patch.object(provider_module, "get_mac_address", AsyncMock(return_value=None)),
+        patch.object(DenonReceiver, "async_setup", _setup),
+        patch.object(DenonReceiver, "async_close", close),
+        patch.object(DenonReceiver, "async_start_telnet", start),
+    ):
+        await provider.discover_players()
+
+    mass.players.register.assert_not_awaited()
+    assert provider._receivers == {}
+    close.assert_awaited_once()
+    start.assert_not_awaited()
+
+
+async def test_the_last_player_leaving_closes_the_connection() -> None:
+    """The callback the receiver gets closes it once no zone player is left."""
+    provider, _ = _provider(**{CONF_SSDP_DISCOVERY: False, CONF_MANUAL_IPS: ["192.168.1.60"]})
+    close = AsyncMock()
+    with (
+        patch.object(provider_module, "get_mac_address", AsyncMock(return_value=None)),
+        patch.object(DenonReceiver, "async_setup", _setup),
+        patch.object(DenonReceiver, "async_close", close),
+    ):
+        await provider.discover_players()
+        receiver = provider._receivers["192.168.1.60"]
+        assert receiver.on_unused is not None
+        await receiver.on_unused(receiver)
+
+    assert provider._receivers == {}
+    close.assert_awaited_once()
+
+
+async def test_a_failing_ssdp_search_still_tries_the_manual_addresses() -> None:
+    """Any error of the SSDP search, not only network errors, leaves the manual IPs."""
+    provider, mass = _provider(**{CONF_MANUAL_IPS: ["192.168.1.60"]})
+    with (
+        patch.object(
+            provider_module, "async_discover", AsyncMock(side_effect=RuntimeError("loop"))
+        ),
+        patch.object(provider_module, "get_mac_address", AsyncMock(return_value=None)),
+        patch.object(DenonReceiver, "async_setup", _setup),
+    ):
+        await provider.discover_players()
+
+    assert list(provider._receivers) == ["192.168.1.60"]
+    assert mass.players.register.await_count == 1
+
+
+async def test_no_connection_is_made_while_the_provider_unloads() -> None:
+    """Unload may begin while discovery awaits: no receiver is set up after that."""
+    provider, mass = _provider(**{CONF_SSDP_DISCOVERY: False})
+    provider.unloading = True
+    setup = AsyncMock()
+    with patch.object(DenonReceiver, "async_setup", setup):
+        assert await provider._connect("192.168.1.60") is None
+
+    setup.assert_not_awaited()
+    mass.players.register.assert_not_awaited()

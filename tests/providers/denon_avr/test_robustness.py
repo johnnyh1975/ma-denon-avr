@@ -12,7 +12,7 @@ from __future__ import annotations
 import contextlib
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 import pytest
 from async_upnp_client.exceptions import UpnpError
@@ -25,7 +25,14 @@ from music_assistant.constants import (
     CONF_ANNOUNCE_VOLUME_STRATEGY,
 )
 from music_assistant.providers.denon_avr import provider as provider_module
-from music_assistant.providers.denon_avr.constants import OPT_MUSIC_ZONE, ZONE_2, ZONE_3, ZONE_MAIN
+from music_assistant.providers.denon_avr.constants import (
+    CONF_VOLUME_MAX_DB,
+    OPT_MUSIC_ZONE,
+    VOLUME_MAX_DB_LIMIT,
+    ZONE_2,
+    ZONE_3,
+    ZONE_MAIN,
+)
 from music_assistant.providers.denon_avr.receiver import DenonReceiver
 
 from .test_player import (
@@ -67,6 +74,65 @@ async def test_switching_the_receiver_to_the_tv_ends_the_music(scenario: Scenari
     await scenario.idle()
 
     assert _queue_state(scenario, player.player_id) != PlaybackState.PLAYING
+
+
+async def test_the_receiver_leaves_a_group_when_it_goes_to_the_tv(scenario: Scenario) -> None:
+    """A member of another player's group leaves it on a switch to the TV; the group plays on."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    player = _player(zone)
+    fakes[ZONE_MAIN].input_func = "AirPlay"
+    zone.refresh()
+    leader = SimpleNamespace(player_id="kitchen", playback_state=PlaybackState.PLAYING)
+    member = SimpleNamespace(
+        player_id=player.player_id,
+        name=player.name,
+        synced_to="kitchen",
+        active_group=None,
+        active_output_protocol=None,
+        playback_state=PlaybackState.IDLE,
+    )
+    set_members = AsyncMock()
+    stop = AsyncMock()
+    with (
+        patch.object(type(zone), "player", new_callable=PropertyMock, return_value=member),
+        patch.object(scenario.mass.players, "get_player", return_value=leader),
+        patch.object(scenario.mass.players, "cmd_set_members", set_members),
+        patch.object(scenario.mass.players, "cmd_stop", stop),
+    ):
+        fakes[ZONE_MAIN].input_func = "TV Audio"
+        zone._check_takeover()
+        await scenario.idle()
+
+    set_members.assert_awaited_once_with("kitchen", player_ids_to_remove=[player.player_id])
+    stop.assert_not_awaited()
+
+
+async def test_a_member_of_a_stopped_group_is_left_alone(scenario: Scenario) -> None:
+    """Grouped, but the group plays nothing: a switch to the TV changes no group."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    player = _player(zone)
+    fakes[ZONE_MAIN].input_func = "AirPlay"
+    zone.refresh()
+    leader = SimpleNamespace(player_id="kitchen", playback_state=PlaybackState.IDLE)
+    member = SimpleNamespace(
+        player_id=player.player_id,
+        name=player.name,
+        synced_to="kitchen",
+        active_group=None,
+        active_output_protocol=None,
+        playback_state=PlaybackState.IDLE,
+    )
+    set_members = AsyncMock()
+    with (
+        patch.object(type(zone), "player", new_callable=PropertyMock, return_value=member),
+        patch.object(scenario.mass.players, "get_player", return_value=leader),
+        patch.object(scenario.mass.players, "cmd_set_members", set_members),
+    ):
+        fakes[ZONE_MAIN].input_func = "TV Audio"
+        zone._check_takeover()
+        await scenario.idle()
+
+    set_members.assert_not_awaited()
 
 
 async def test_music_that_starts_while_the_tv_plays_goes_on(scenario: Scenario) -> None:
@@ -244,6 +310,40 @@ async def test_an_absent_zone_3_is_not_offered() -> None:
     fakes[ZONE_3].async_update.assert_not_awaited()
 
 
+async def test_a_failed_first_read_hides_no_zone() -> None:
+    """Zone 2 fails its first read: it is not dropped, and the next read decides."""
+    from music_assistant.providers.denon_avr._vendor.denonavr.exceptions import (  # noqa: PLC0415
+        AvrCommandError,
+    )
+
+    receiver, fakes = _receiver(ZONE_2, ZONE_3)
+    fakes[ZONE_2].power = None
+    fakes[ZONE_3].power = None
+    fakes[ZONE_2].async_update.side_effect = AvrCommandError("busy")
+    await receiver.async_update()
+    assert list(receiver.zones) == [ZONE_MAIN, ZONE_2, ZONE_3]
+
+    fakes[ZONE_2].async_update.side_effect = None
+    fakes[ZONE_2].power = "STANDBY"
+    await receiver.async_update()
+    assert list(receiver.zones) == [ZONE_MAIN, ZONE_2]
+
+
+async def test_the_zone_count_of_the_description_decides() -> None:
+    """A receiver that names two zones keeps Zone 2, even if its first read failed."""
+    from music_assistant.providers.denon_avr._vendor.denonavr.exceptions import (  # noqa: PLC0415
+        AvrCommandError,
+    )
+
+    receiver, fakes = _receiver(ZONE_2, ZONE_3)
+    fakes[ZONE_MAIN]._device = SimpleNamespace(zones=2)
+    fakes[ZONE_2].power = None
+    fakes[ZONE_2].async_update.side_effect = AvrCommandError("busy")
+    await receiver.async_update()
+
+    assert list(receiver.zones) == [ZONE_MAIN, ZONE_2]
+
+
 async def test_a_single_zone_receiver_offers_no_groups(scenario: Scenario) -> None:
     """Zone 2 and 3 configured but absent: no group feature, no "Music plays in"."""
     zone, _, _ = await _receiver_with_airplay(scenario)
@@ -274,9 +374,9 @@ async def test_announcements_suit_the_receivers_volume_scale(scenario: Scenario)
     player = _player(zone)
     config = scenario.mass.config
     assert config.get_player_value(player.player_id, CONF_ANNOUNCE_VOLUME_STRATEGY) == "relative"
-    assert config.get_player_value(player.player_id, CONF_ANNOUNCE_VOLUME) == 6
-    # 40 is -40 dB: the announcement plays at -34 dB
-    assert scenario.mass.players.get_announcement_volume(player.player_id, None) == 46
+    assert config.get_player_value(player.player_id, CONF_ANNOUNCE_VOLUME) == 8
+    # 50 is -40 dB: the announcement plays at 58, -33.6 dB
+    assert scenario.mass.players.get_announcement_volume(player.player_id, None) == 58
 
     config.set_player_value(player.player_id, CONF_ANNOUNCE_VOLUME, 10)
     await zone.on_attach(player)
@@ -385,3 +485,54 @@ async def test_a_discovery_during_unload_sets_nothing_up() -> None:
 
     mass.players.register.assert_not_awaited()
     mass.call_later.assert_not_called()
+
+
+# --- the connection closed under a command (unload) ---
+
+
+async def test_a_command_on_a_closed_connection_fails_cleanly(scenario: Scenario) -> None:
+    """The HTTP client closed under a command: a command error, not a bare RuntimeError."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    await zone.receiver.async_close()
+    fakes[ZONE_MAIN].async_mute = AsyncMock(side_effect=RuntimeError("client has been closed"))
+
+    with pytest.raises(PlayerCommandFailed):
+        await zone.volume_mute(True)
+
+
+async def test_a_poll_on_a_closed_connection_is_quiet(scenario: Scenario) -> None:
+    """A poll in flight when the connection closes ends without an error."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    await zone.receiver.async_close()
+    fakes[ZONE_MAIN].async_update = AsyncMock(side_effect=RuntimeError("client has been closed"))
+
+    await zone.poll()
+
+
+async def test_a_runtime_error_of_an_open_connection_is_not_hidden(scenario: Scenario) -> None:
+    """Only a closed connection explains a RuntimeError: any other one is a bug and shows."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    fakes[ZONE_MAIN].async_mute = AsyncMock(side_effect=RuntimeError("bug"))
+
+    with pytest.raises(RuntimeError):
+        await zone.volume_mute(True)
+
+
+# --- the loudest volume ---
+
+
+async def test_100_is_0_db_unless_raised(scenario: Scenario) -> None:
+    """By default 100 sends 0 dB, not +18 dB; raised to +18 dB, 100 sends +18 dB."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    player = _player(zone)
+
+    await scenario.mass.players.cmd_volume_set(player.player_id, 100)
+    await scenario.idle()
+    fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(0.0)
+
+    scenario.mass.config.set_protocol_value(
+        zone.protocol_id, CONF_VOLUME_MAX_DB, VOLUME_MAX_DB_LIMIT
+    )
+    await scenario.mass.players.cmd_volume_set(player.player_id, 100)
+    await scenario.idle()
+    fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(18.0)

@@ -18,15 +18,18 @@ from typing import TYPE_CHECKING
 
 from ._vendor.denonavr import DenonAVR
 from ._vendor.denonavr.exceptions import AvrNetworkError, AvrTimoutError, DenonAvrError
-from .constants import EXTRA_ZONES, SETTINGS_POLL_EVERY, ZONE_MAIN
+from .constants import EXTRA_ZONES, SETTINGS_POLL_EVERY, ZONE_2, ZONE_3, ZONE_MAIN
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Awaitable, Iterable
 
     import httpx
 
     from .player import DenonZonePlayer
     from .renderer import ReceiverRenderer
+
+# the number of each zone, as the receiver's description counts them
+ZONE_NUMBERS: dict[str, int] = {ZONE_MAIN: 1, ZONE_2: 2, ZONE_3: 3}
 
 # the errors that mean the receiver can not be reached right now
 UNREACHABLE_ERRORS: tuple[type[Exception], ...] = (
@@ -86,6 +89,12 @@ class DenonReceiver:
         self._update_lock = asyncio.Lock()
         self._updates_since_settings = 0
         self._telnet_task: asyncio.Task[None] | None = None
+        self._telnet_started = False
+        # called once the last zone player left the connection; set by the provider
+        self.on_unused: Callable[[DenonReceiver], Awaitable[None]] | None = None
+        # set once the connection is closed: a request still in flight then fails with a
+        # bare RuntimeError of the closed HTTP client
+        self.closed = False
 
     # --- identity ---
 
@@ -135,20 +144,32 @@ class DenonReceiver:
         """
         Read the receiver's description, inputs, sound modes and zones, then its state.
 
+        Telnet is not opened here: the provider first checks that the receiver is not known
+        under another address and that a zone of it is wanted (async_start_telnet).
+
         :raises DenonAvrError: When the receiver can not be reached or is no AVR.
         """
         await self.avr.async_setup()
         await self.async_update(settings=True)
-        if self.use_telnet:
-            self.avr.register_callback("ALL", self._on_telnet_event)
-            await self._async_telnet_connect()
+
+    async def async_start_telnet(self) -> None:
+        """Open the telnet connection when telnet is on; the HTTP poll stands in until then."""
+        if not self.use_telnet or self._telnet_started or self.closed:
+            return
+        self._telnet_started = True
+        self.avr.register_callback("ALL", self._on_telnet_event)
+        await self._async_telnet_connect()
 
     async def async_close(self) -> None:
-        """Close the telnet connection, if any."""
+        """Close the telnet connection, if any; closing twice does nothing."""
+        if self.closed:
+            return
+        self.closed = True
         if self._telnet_task is not None:
             self._telnet_task.cancel()
             self._telnet_task = None
-        if self.use_telnet:
+        if self._telnet_started:
+            self._telnet_started = False
             self.avr.unregister_callback("ALL", self._on_telnet_event)
             try:
                 await self.avr.async_telnet_disconnect()
@@ -157,7 +178,7 @@ class DenonReceiver:
 
     def ensure_telnet(self) -> None:
         """Reconnect telnet in the background when it is on and the connection was lost."""
-        if not self.use_telnet or self.telnet_connected or not self.available:
+        if not self._telnet_started or self.telnet_connected or not self.available:
             return
         if self._telnet_task is not None and not self._telnet_task.done():
             return
@@ -223,12 +244,15 @@ class DenonReceiver:
 
     async def _async_update_zones(self) -> None:
         """
-        Read the state of every zone; after the first read, leave out the absent zones.
+        Read the state of every zone; after the first full read, leave out the absent zones.
 
         The library makes an object for every configured zone, whether the receiver has it
-        or not; a zone the receiver does not have reports no power.
+        or not. Which zones the receiver has comes from the zone count of its description,
+        else from the first read: a zone the receiver does not have reports no power. A
+        read that failed decides nothing, so a passing error at start-up hides no zone.
         """
         zones = self.avr.zones if not self._zones_checked else self.zones
+        failed = False
         for name, zone in zones.items():
             try:
                 await zone.async_update()
@@ -237,11 +261,25 @@ class DenonReceiver:
             except DenonAvrError as err:
                 # one zone that rejects the read must not stop the others
                 self.logger.debug("Update of %s incomplete: %s", name, err)
+                failed = True
         if not self._zones_checked:
-            self._absent_zones = {
-                name for name, zone in zones.items() if name != ZONE_MAIN and zone.power is None
-            }
-            self._zones_checked = True
+            count = self._zone_count()
+            if count:
+                self._absent_zones = {
+                    name for name in zones if name != ZONE_MAIN and ZONE_NUMBERS[name] > count
+                }
+                self._zones_checked = True
+            elif not failed:
+                self._absent_zones = {
+                    name for name, zone in zones.items() if name != ZONE_MAIN and zone.power is None
+                }
+                self._zones_checked = True
+
+    def _zone_count(self) -> int:
+        """Return the number of zones in the receiver's description, 0 when it gives none."""
+        # the library reads DeviceZones from Deviceinfo.xml but does not expose it
+        count = getattr(getattr(self.avr, "_device", None), "zones", 0)
+        return count if isinstance(count, int) and count > 0 else 0
 
     async def _async_telnet_connect(self) -> None:
         """Open the telnet connection; the HTTP poll stands in while that fails."""
@@ -278,25 +316,27 @@ class DenonReceiver:
                 listener()
 
 
-def level_from_db(volume_db: float | None) -> int | None:
+def level_from_db(volume_db: float | None, max_db: float = 0.0) -> int | None:
     """
     Return the Music Assistant level (0..100) of a receiver volume in dB.
 
-    The level is the receiver's own absolute scale: 0 is -80 dB, 80 is 0 dB, 98 is +18 dB.
+    0 is -80 dB and 100 is max_db; a volume above max_db, set on the receiver itself,
+    shows as 100.
 
     :param volume_db: The volume as the receiver reports it, -80.0..18.0.
+    :param max_db: The volume that level 100 stands for, 0..18 dB.
     """
     if volume_db is None:
         return None
-    return max(0, min(100, round(volume_db + 80.0)))
+    return max(0, min(100, round((volume_db + 80.0) * 100 / (max_db + 80.0))))
 
 
-def db_from_level(level: int, max_level: int = 98) -> float:
+def db_from_level(level: int, max_db: float = 0.0) -> float:
     """
     Return the receiver volume in dB for a Music Assistant level, in steps of 0.5 dB.
 
     :param level: The level, 0..100.
-    :param max_level: The highest level the receiver accepts.
+    :param max_db: The volume that level 100 stands for, 0..18 dB.
     """
-    level = max(0, min(level, max_level))
-    return round((level - 80.0) * 2) / 2
+    level = max(0, min(level, 100))
+    return round((level * (max_db + 80.0) / 100 - 80.0) * 2) / 2

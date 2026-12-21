@@ -30,14 +30,19 @@ CONF_OUTPUTS_TAKEN_OVER: Final = "outputs_taken_over"
 CONF_HEOS_PLAYER_DISABLED: Final = "heos_player_disabled"
 # stored once the announcement levels for the receiver's volume scale were set
 CONF_ANNOUNCE_DEFAULTS_SET: Final = "announce_defaults_set"
-# announcement levels on the receiver's scale, where one step is one decibel: a few dB
-# louder than the music, never below -50 dB or above -15 dB
+# announcement levels on the default volume scale (100 is 0 dB, one step 0.8 dB): some
+# 6 dB louder than the music, never below -50 dB or above -15 dB
 ANNOUNCE_DEFAULTS: Final[dict[str, str | int]] = {
     CONF_ANNOUNCE_VOLUME_STRATEGY: "relative",
-    CONF_ANNOUNCE_VOLUME: 6,
-    CONF_ANNOUNCE_VOLUME_MIN: 30,
-    CONF_ANNOUNCE_VOLUME_MAX: 65,
+    CONF_ANNOUNCE_VOLUME: 8,
+    CONF_ANNOUNCE_VOLUME_MIN: 38,
+    CONF_ANNOUNCE_VOLUME_MAX: 81,
 }
+# the receiver volume in dB that Music Assistant's 100 stands for: 0 dB (reference level)
+# by default, up to the receiver's +18 dB
+CONF_VOLUME_MAX_DB: Final = "volume_max_db"
+VOLUME_MAX_DB_DEFAULT: Final = 0
+VOLUME_MAX_DB_LIMIT: Final = 18
 HEOS_DOMAIN: Final = "heos"
 DLNA_DOMAIN: Final = "dlna"
 # where the receiver's one network stream plays: the main zone or one of the others
@@ -56,7 +61,6 @@ ZONE_IDENTIFIERS: Final = {ZONE_2: "zone2", ZONE_3: "zone3"}
 
 # Denon's volume scale: 0..98 on the display is -80 dB..+18 dB, 80 is 0 dB
 VOLUME_OFFSET_DB: Final = 80.0
-VOLUME_MAX_LEVEL: Final = 98
 
 # HTTP poll interval while telnet does not push changes, and with telnet as a safety net
 POLL_INTERVAL: Final = 10
@@ -65,6 +69,8 @@ POLL_INTERVAL_TELNET: Final = 60
 SETTINGS_POLL_EVERY: Final = 6
 # how often receivers that could not be reached are tried again
 REDISCOVERY_INTERVAL: Final = 300
+# how long a discovery waits for the SSDP search before it goes on with the manual addresses
+SSDP_TIMEOUT: Final = 20
 
 # inputs over which a stream arrives from the network: Music Assistant's own audio paths
 # (AirPlay, DLNA, Sendspin via AirPlay) land on one of these, so they are no foreign source.

@@ -23,6 +23,7 @@ from .constants import (
     DOMAIN,
     EXTRA_ZONES,
     REDISCOVERY_INTERVAL,
+    SSDP_TIMEOUT,
     ZONE_2,
     ZONE_3,
     ZONE_MAIN,
@@ -143,9 +144,11 @@ class DenonAvrProvider(PlayerProvider):
             return cast("list[dict[str, Any]]", asyncio.run(async_discover()))
 
         try:
-            found = await asyncio.to_thread(discover)
-        except (OSError, DenonAvrError, httpx.HTTPError) as err:
-            self.logger.debug("SSDP discovery failed: %s", err)
+            # the thread is left to finish on its own after the timeout: unload and the
+            # manual addresses do not wait for a slow network
+            found = await asyncio.wait_for(asyncio.to_thread(discover), SSDP_TIMEOUT)
+        except Exception as err:  # noqa: BLE001 - the manual addresses are still tried
+            self.logger.debug("SSDP discovery failed: %r", err)
             return []
         return [str(item["host"]) for item in found if item.get("host")]
 
@@ -196,15 +199,23 @@ class DenonAvrProvider(PlayerProvider):
         :param host: The IP address or host name of the receiver.
         """
         receiver = self._receivers.get(host)
+        new = receiver is None
         if receiver is None:
             receiver = await self._connect(host)
             if receiver is None:
                 return
+        wanted = False
         for zone, zone_avr in receiver.zones.items():
             if zone != ZONE_MAIN and zone_avr.power is None:
                 # the receiver reports no state for a zone it does not have
                 continue
-            await self._register_zone(receiver, zone)
+            wanted = await self._register_zone(receiver, zone) or wanted
+        if not wanted:
+            # every player of the receiver is switched off: no connection, no telnet slot;
+            # the next discovery finds it again
+            await self._close_if_unused(receiver)
+        elif new:
+            await receiver.async_start_telnet()
 
     async def _connect(self, host: str) -> DenonReceiver | None:
         """
@@ -219,6 +230,8 @@ class DenonAvrProvider(PlayerProvider):
             for zone in cast("list[str]", self.config.get_value(CONF_EXTRA_ZONES) or [])
             if zone in EXTRA_ZONES
         ]
+        if self._stopping():
+            return None
         receiver = DenonReceiver(
             host,
             self.logger,
@@ -239,28 +252,57 @@ class DenonAvrProvider(PlayerProvider):
             (
                 other
                 for other in self._receivers.values()
-                if other.receiver_id == receiver.receiver_id and other.available
+                if other.receiver_id == receiver.receiver_id
             ),
             None,
         )
+        if known is not None and not await self._still_answers(known):
+            # the receiver moved to this address, and nothing polled the old one since
+            known = None
         if known is not None or self.unloading:
             # the same receiver under a second address (a host name and its IP address):
             # keep the connection that works, or the two would take turns
             await receiver.async_close()
             return None
         self._receivers[host] = receiver
+        receiver.on_unused = self._close_when_unused
         receiver.renderer = ReceiverRenderer(host, self.mass.http_session, receiver.logger)
         self.logger.info(
             "Found %s %s at %s (%s)", receiver.manufacturer, receiver.model, host, receiver.name
         )
         return receiver
 
-    async def _register_zone(self, receiver: DenonReceiver, zone: str) -> None:
+    async def _still_answers(self, receiver: DenonReceiver) -> bool:
+        """
+        Return whether a known connection still reaches its receiver.
+
+        Its available flag changes only when something polls it, and nothing does while
+        every player of the receiver is switched off.
+
+        :param receiver: The known connection.
+        """
+        try:
+            await receiver.async_update(settings=False)
+        except (*UNREACHABLE_ERRORS, DenonAvrError):
+            return False
+        return receiver.available
+
+    async def _close_when_unused(self, receiver: DenonReceiver) -> None:
+        """
+        Close a connection once its last zone player left it, unless the provider unloads.
+
+        :param receiver: The connection to a receiver.
+        """
+        if not self.unloading:
+            await self._close_if_unused(receiver)
+
+    async def _register_zone(self, receiver: DenonReceiver, zone: str) -> bool:
         """
         Register the protocol of a zone, or hand it the receiver's new connection.
 
         :param receiver: The receiver.
         :param zone: The zone (Main, Zone2, Zone3).
+        :return: Whether the zone's player is wanted: False when the user switched it off.
         """
         protocol_id = protocol_id_for(receiver.receiver_id, zone)
         if (existing := self.get_protocol(protocol_id)) is not None:
@@ -269,12 +311,15 @@ class DenonAvrProvider(PlayerProvider):
                 # the receiver came back, maybe at another address: hand the protocol the
                 # new connection and close the old one
                 await self._replace_receiver(existing, receiver)
-            return
+            return True
+        if not self.mass.players.wants_protocol(protocol_id):
+            # the user switched the player off: nothing to build; it comes back through a
+            # discovery once it is switched on again
+            return False
         protocol = DenonZonePlayer(
             self, protocol_id, receiver, zone, mac_address=receiver.mac_address
         )
         if not self.mass.players.wants_protocol(protocol_id, protocol):
-            # the user switched the player off: it comes back through a discovery once
-            # it is switched on again
-            return
+            return False
         await self.mass.players.register(protocol)
+        return True

@@ -251,18 +251,35 @@ async def _receiver_with_airplay(
 
 
 @pytest.mark.parametrize(
-    ("volume_db", "level"),
-    [(-80.0, 0), (-40.0, 40), (-40.5, 40), (0.0, 80), (18.0, 98), (None, None)],
+    ("volume_db", "max_db", "level"),
+    [
+        (-80.0, 0.0, 0),
+        (-40.0, 0.0, 50),
+        (0.0, 0.0, 100),
+        # set louder on the receiver itself: shown as 100
+        (6.0, 0.0, 100),
+        (-31.0, 18.0, 50),
+        (18.0, 18.0, 100),
+        (None, 0.0, None),
+    ],
 )
-def test_level_follows_the_receivers_own_scale(volume_db: float | None, level: int | None) -> None:
-    """The level is the number the receiver shows: 0 is -80 dB, 80 is 0 dB."""
-    assert level_from_db(volume_db) == level
+def test_level_100_is_the_loudest_volume_set(
+    volume_db: float | None, max_db: float, level: int | None
+) -> None:
+    """0 is -80 dB, 100 the volume set for the zone: 0 dB unless raised, up to +18 dB."""
+    assert level_from_db(volume_db, max_db) == level
 
 
-@pytest.mark.parametrize(("level", "volume_db"), [(0, -80.0), (40, -40.0), (80, 0.0), (100, 18.0)])
-def test_a_level_is_sent_in_db_and_never_above_the_maximum(level: int, volume_db: float) -> None:
-    """A level becomes dB, and 99 or 100 are sent as the receiver's maximum, +18 dB."""
-    assert db_from_level(level) == volume_db
+@pytest.mark.parametrize(
+    ("level", "max_db", "volume_db"),
+    [(0, 0.0, -80.0), (50, 0.0, -40.0), (100, 0.0, 0.0), (100, 18.0, 18.0), (50, 18.0, -31.0)],
+)
+def test_a_level_is_sent_in_db_and_never_above_the_loudest_volume(
+    level: int, max_db: float, volume_db: float
+) -> None:
+    """A level becomes dB: 100 is never more than the loudest volume set, 0 dB by default."""
+    assert db_from_level(level, max_db) == volume_db
+    assert db_from_level(level) <= 0.0
 
 
 def test_protocol_ids_are_stable_per_receiver_and_zone() -> None:
@@ -283,7 +300,7 @@ async def test_the_main_zone_and_airplay_are_one_player(scenario: Scenario) -> N
     assert player.own_protocol is zone
     assert player.get_role(zone.protocol_id) == ProtocolRole.CONTROL
     # the level is the receiver's, not the AirPlay receiver's
-    assert player.volume_level == 40
+    assert player.volume_level == 50
     assert player.powered is True
     assert [visible.provider for visible in scenario.visible_players()] == ["denon_avr"]
 
@@ -340,7 +357,7 @@ async def test_dlna_plays_in_full_quality_when_the_user_prefers_it(scenario: Sce
     assert player.active_output_protocol == renderer.protocol_id
     assert [command[0] for command in renderer.commands] == ["play_media"]
     assert airplay_receiver.commands == []
-    fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(-30.0)
+    fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(-40.0)
     assert not any(command[0] == "volume_set" for command in renderer.commands)
 
 
@@ -378,7 +395,7 @@ async def test_volume_and_power_go_to_the_receiver(scenario: Scenario) -> None:
     await scenario.mass.players.cmd_power(player_id, False)
     await scenario.idle()
 
-    fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(-30.0)
+    fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(-40.0)
     fakes[ZONE_MAIN].async_mute.assert_awaited_with(True)
     fakes[ZONE_MAIN].async_power_off.assert_awaited()
     assert not any(command[0] == "volume_set" for command in airplay_receiver.commands)
@@ -500,7 +517,7 @@ async def test_zone_2_is_a_player_of_its_own_and_airplay_stays_on_the_main_zone(
     assert zone2_state is not None
     assert zone2_state.available is True
     assert zone2_state.powered is False
-    assert zone2_state.volume_level == 30
+    assert zone2_state.volume_level == 38
     assert [visible.name for visible in scenario.visible_players()] == [
         "Living Room",
         "Living Room Zone 2",
@@ -512,7 +529,7 @@ async def test_zone_2_is_a_player_of_its_own_and_airplay_stays_on_the_main_zone(
     await scenario.mass.players.select_source(zone2_id, "Phono")
     await scenario.idle()
     fakes[ZONE_2].async_power_on.assert_awaited()
-    fakes[ZONE_2].async_set_volume.assert_awaited_with(-45.0)
+    fakes[ZONE_2].async_set_volume.assert_awaited_with(-52.0)
     fakes[ZONE_2].async_set_input_func.assert_awaited_with("Phono")
     fakes[ZONE_MAIN].async_power_on.assert_not_awaited()
     fakes[ZONE_MAIN].async_set_volume.assert_not_awaited()
@@ -569,7 +586,7 @@ async def test_music_in_zone_2_follows_the_choice(scenario: Scenario) -> None:
     assert main.get_config_value(CONF_MUSIC_ZONE) == ZONE_2
     # zone 2 is in standby: the player shows it, not the main zone with the TV
     assert player.powered is False
-    assert player.volume_level == 30
+    assert player.volume_level == 38
 
     await scenario.play(player.player_id)
     fakes[ZONE_2].async_power_on.assert_awaited()
@@ -584,7 +601,7 @@ async def test_music_in_zone_2_follows_the_choice(scenario: Scenario) -> None:
     await scenario.mass.players.cmd_volume_mute(player.player_id, True)
     await scenario.mass.players.cmd_power(player.player_id, False)
     await scenario.idle()
-    fakes[ZONE_2].async_set_volume.assert_awaited_with(-45.0)
+    fakes[ZONE_2].async_set_volume.assert_awaited_with(-52.0)
     fakes[ZONE_2].async_mute.assert_awaited_with(True)
     fakes[ZONE_2].async_power_off.assert_awaited()
     fakes[ZONE_MAIN].async_set_volume.assert_not_awaited()
@@ -663,7 +680,7 @@ async def test_a_stored_choice_of_all_zones_falls_back_to_the_main_zone(scenario
     await scenario.mass.players.cmd_volume_set(_player(main).player_id, 45)
     await scenario.idle()
 
-    fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(-35.0)
+    fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(-44.0)
     fakes[ZONE_2].async_set_volume.assert_not_awaited()
     fakes[ZONE_3].async_set_volume.assert_not_awaited()
     with pytest.raises(PlayerCommandFailed):
