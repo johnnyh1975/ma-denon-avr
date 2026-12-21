@@ -2,6 +2,14 @@
 
 ## denonavr 1.3.3
 
+| | |
+|---|---|
+| Upstream | https://github.com/ol-iver/denonavr |
+| Version | 1.3.3 (the release on PyPI) |
+| Commit | `bc8127bc758b80d9dd615d3a8d96e1a49f3f8444` (tag `1.3.3`) |
+| Patch | `ssdp.py` from [pull request 412](https://github.com/ol-iver/denonavr/pull/412) (`netifaces` → `ifaddr`), open upstream |
+| Goal | Delete this folder and require `denonavr==x.y.z` as soon as a release contains pull request 412 |
+
 [denonavr](https://github.com/ol-iver/denonavr), MIT licence (see `denonavr/LICENSE`), copied
 unchanged from tag `1.3.3` except for one change: `ssdp.py` reads the network interfaces with
 `ifaddr` instead of `netifaces`, exactly as
