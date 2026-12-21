@@ -130,6 +130,26 @@ jobs:
           cat "$RUNNER_TEMP/requirements.txt"
           pip-audit --progress-spinner off --desc on -r "$RUNNER_TEMP/requirements.txt"
 
+  # disclosure.yaml against the copy of version 1 of its schema, so that a later change
+  # cannot leave it invalid
+  disclosure:
+    name: disclosure.yaml
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install check-jsonschema
+        run: python -m pip install check-jsonschema==0.40.0
+      - name: Check disclosure.yaml against its schema
+        run: check-jsonschema --schemafile .github/disclosure.schema.json disclosure.yaml
+
   # the checks the community catalog runs on every release: the manifest, the requirements
   # against a channel and loading the provider in the server image of that channel. Kept on
   # @main on purpose: it is the catalog's own, current contract, and the catalog documents
