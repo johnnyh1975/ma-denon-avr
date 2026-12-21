@@ -91,7 +91,30 @@ def _fake_zone(**state: Any) -> SimpleNamespace:
         telnet_connected=False,
         telnet_healthy=False,
     )
+    # settings of the whole receiver: telnet reports them, so they start unknown
+    zone.sound_mode_raw = "STEREO"
+    zone.speaker_preset = None
+    zone.hdmi_output = None
+    zone.soundmode = SimpleNamespace(
+        cinema_eq=None,
+        center_spread=None,
+        neural_x=None,
+        loudness_management=None,
+        dialog_enhancer=None,
+    )
+    zone.vol = SimpleNamespace(subwoofer=None, lfe=None, bass_sync=None)
+    zone.dirac = SimpleNamespace(dirac_filter=None)
+    # every command the receiver got, in order, as (name, arguments)
+    zone.commands = []
     zone.__dict__.update(state)
+
+    def logged(owner: SimpleNamespace, name: str, effect: Any = None) -> None:
+        async def run(*args: Any) -> None:
+            zone.commands.append((name, args))
+            if effect is not None:
+                await effect(*args)
+
+        setattr(owner, name, AsyncMock(side_effect=run))
 
     async def power_on() -> None:
         zone.power = "ON"
@@ -105,14 +128,17 @@ def _fake_zone(**state: Any) -> SimpleNamespace:
     async def set_volume(volume: float) -> None:
         zone.volume = volume
 
-    zone.async_power_on = AsyncMock(side_effect=power_on)
-    zone.async_power_off = AsyncMock(side_effect=power_off)
-    zone.async_set_input_func = AsyncMock(side_effect=set_input)
-    zone.async_set_volume = AsyncMock(side_effect=set_volume)
+    logged(zone, "async_power_on", power_on)
+    logged(zone, "async_power_off", power_off)
+    logged(zone, "async_set_input_func", set_input)
+    logged(zone, "async_set_volume", set_volume)
     for name in (
         "async_update",
         "async_update_tonecontrol",
         "async_update_audyssey",
+    ):
+        setattr(zone, name, AsyncMock())
+    for name in (
         "async_mute",
         "async_set_sound_mode",
         "async_set_bass",
@@ -127,8 +153,25 @@ def _fake_zone(**state: Any) -> SimpleNamespace:
         "async_dimmer",
         "async_eco_mode",
         "async_sleep",
+        "async_speaker_preset",
+        "async_hdmi_output",
     ):
-        setattr(zone, name, AsyncMock())
+        logged(zone, name)
+    for name in (
+        "async_cinema_eq_on",
+        "async_cinema_eq_off",
+        "async_center_spread_on",
+        "async_center_spread_off",
+        "async_neural_x_on",
+        "async_neural_x_off",
+        "async_loudness_management_on",
+        "async_loudness_management_off",
+        "async_dialog_enhancer",
+    ):
+        logged(zone.soundmode, name)
+    for name in ("async_subwoofer_on", "async_subwoofer_off", "async_lfe", "async_bass_sync"):
+        logged(zone.vol, name)
+    logged(zone.dirac, "async_dirac_filter")
     return zone
 
 

@@ -90,6 +90,9 @@ LEAVE_KEEP: Final = "keep"
 CONF_LEAVE_INPUT: Final = "leave_input"
 # what a second zone does when the receiver's player takes the network stream from it
 CONF_ON_TAKEN_OVER: Final = "on_taken_over"
+# on the receiver's player: whether the provider switches zones off or to another input
+# by itself (when a zone leaves the music, or another zone starts music of its own)
+CONF_SWITCH_ZONES: Final = "switch_zones"
 TAKEN_OVER_LISTEN: Final = "listen"
 TAKEN_OVER_LEAVE: Final = "leave"
 
@@ -118,6 +121,20 @@ OPT_DIMMER: Final = "dimmer"
 OPT_SLEEP: Final = "sleep"
 OPT_ECO_MODE: Final = "eco_mode"
 OPT_MUSIC_ZONE: Final = "music_zone"
+# settings of the whole receiver, shown on the receiver's player (telnet reports them)
+OPT_SPEAKER_PRESET: Final = "speaker_preset"
+OPT_CINEMA_EQ: Final = "cinema_eq"
+OPT_CENTER_SPREAD: Final = "center_spread"
+OPT_NEURAL_X: Final = "neural_x"
+OPT_LOUDNESS_MANAGEMENT: Final = "loudness_management"
+OPT_DIALOG_ENHANCER: Final = "dialog_enhancer"
+OPT_SUBWOOFER: Final = "subwoofer"
+OPT_LFE: Final = "lfe"
+OPT_BASS_SYNC: Final = "bass_sync"
+OPT_DIRAC_FILTER: Final = "dirac_filter"
+OPT_HDMI_OUTPUT: Final = "hdmi_output"
+# shown only: what the receiver decodes right now (Dolby Atmos, DTS:X, Multi Ch In, ...)
+OPT_DECODER: Final = "decoder"
 
 # the sleep timer values the receiver offers in its menu, in minutes (0 = off)
 SLEEP_CHOICES: Final = (0, 15, 30, 60, 90)

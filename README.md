@@ -23,6 +23,10 @@ DLNA renderer (or a Sendspin bridge on AirPlay).
 - **Sound settings as player options**: tone control with bass and treble, Dynamic EQ, Dynamic
   Volume, reference level offset, MultEQ; with telnet also display dimmer, sleep timer and ECO
   mode.
+- **Receiver settings as player options** (on the receiver's player, with telnet): speaker preset,
+  Cinema EQ, Center Spread, Dialog Enhancer, Neural:X, loudness management, subwoofer, LFE and
+  Bass Sync levels, Dirac Live filter, HDMI output. A setting shows once the receiver reports it.
+  The current decoder (for example Dolby Atmos) is shown as information.
 - **Never ends a film**: switching a player off only switches off zones that still play music
   from the network. The other way round, switching the receiver to the TV while its player plays
   Music Assistant's music by itself ends that queue (not yet while the receiver's player is a
@@ -70,6 +74,9 @@ Player settings, under **Receiver**:
 
 Player settings of each zone, under **Zones playing together** (on receivers with more than one
 zone):
+
+- **Switch zones automatically** (receiver's player, advanced): on by default. Off, the provider
+  never switches a zone off or to another input by itself; grouping and power still work.
 
 - **When this zone stops playing along**: switch off, switch to an input, or do nothing. Only a zone
   still on the network input is touched. This also applies to the main zone, for example when

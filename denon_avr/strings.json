@@ -55,6 +55,10 @@
         "listen": "Play along",
         "leave": "Stop playing along"
       }
+    },
+    "switch_zones": {
+      "label": "Switch zones automatically",
+      "description": "On: a zone that leaves the music, is taken out of a group, or would hear another zone's music is switched off or to an input, as set for that zone. Off: the provider never switches a zone by itself; grouping and power still work."
     }
   },
   "player_options": {
@@ -114,6 +118,63 @@
         "off": "Off",
         "on": "On",
         "auto": "Auto"
+      }
+    },
+    "decoder": {
+      "name": "Decoder"
+    },
+    "speaker_preset": {
+      "name": "Speaker preset",
+      "options": {
+        "1": "Preset 1",
+        "2": "Preset 2"
+      }
+    },
+    "cinema_eq": {
+      "name": "Cinema EQ"
+    },
+    "center_spread": {
+      "name": "Center Spread"
+    },
+    "neural_x": {
+      "name": "Neural:X"
+    },
+    "loudness_management": {
+      "name": "Loudness management"
+    },
+    "dialog_enhancer": {
+      "name": "Dialog Enhancer",
+      "options": {
+        "off": "Off",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High"
+      }
+    },
+    "subwoofer": {
+      "name": "Subwoofer"
+    },
+    "lfe": {
+      "name": "LFE level"
+    },
+    "bass_sync": {
+      "name": "Bass Sync"
+    },
+    "dirac_filter": {
+      "name": "Dirac Live filter",
+      "options": {
+        "off": "Off",
+        "slot_1": "Slot 1",
+        "slot_2": "Slot 2",
+        "slot_3": "Slot 3"
+      }
+    },
+    "hdmi_output": {
+      "name": "HDMI output",
+      "options": {
+        "auto": "Auto",
+        "hdmi1": "HDMI 1",
+        "hdmi2": "HDMI 2"
       }
     }
   },

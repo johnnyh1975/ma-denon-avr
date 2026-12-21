@@ -64,6 +64,7 @@ from .constants import (
     CONF_ON_TAKEN_OVER,
     CONF_OUTPUTS_TAKEN_OVER,
     CONF_PLAYBACK_INPUT,
+    CONF_SWITCH_ZONES,
     DLNA_DOMAIN,
     HEOS_DOMAIN,
     LEAVE_INPUT,
@@ -71,14 +72,26 @@ from .constants import (
     LEAVE_OFF,
     NETWORK_INPUTS,
     OPT_BASS,
+    OPT_BASS_SYNC,
+    OPT_CENTER_SPREAD,
+    OPT_CINEMA_EQ,
+    OPT_DECODER,
+    OPT_DIALOG_ENHANCER,
     OPT_DIMMER,
+    OPT_DIRAC_FILTER,
     OPT_DYNAMIC_EQ,
     OPT_DYNAMIC_VOLUME,
     OPT_ECO_MODE,
+    OPT_HDMI_OUTPUT,
+    OPT_LFE,
+    OPT_LOUDNESS_MANAGEMENT,
     OPT_MULTI_EQ,
     OPT_MUSIC_ZONE,
+    OPT_NEURAL_X,
     OPT_REFERENCE_LEVEL,
     OPT_SLEEP,
+    OPT_SPEAKER_PRESET,
+    OPT_SUBWOOFER,
     OPT_TONE_CONTROL,
     OPT_TREBLE,
     PLAYBACK_INPUT_AUTO,
@@ -113,6 +126,12 @@ REFERENCE_LEVEL_CHOICES = ("0dB", "+5dB", "+10dB", "+15dB")
 MULTI_EQ_CHOICES = ("Off", "Flat", "L/R Bypass", "Reference")
 DIMMER_CHOICES = ("Off", "Dark", "Dim", "Bright")
 ECO_CHOICES = ("Off", "On", "Auto")
+DIALOG_ENHANCER_CHOICES = ("Off", "Low", "Medium", "High")
+DIRAC_FILTER_CHOICES = ("Off", "Slot 1", "Slot 2", "Slot 3")
+HDMI_OUTPUT_CHOICES = ("Auto", "HDMI1", "HDMI2")
+SPEAKER_PRESET_CHOICES = ("1", "2")
+# LFE and Bass Sync: the receiver takes -10..0 dB
+LEVEL_MIN = -10
 
 # bass and treble: the library counts 0..12, the receiver shows -6..+6 dB
 TONE_OFFSET = 6
@@ -172,6 +191,61 @@ def _plays_network(avr: DenonAVR, main: DenonAVR | None = None) -> bool:
     if current == ZONE_FOLLOWS_MAIN and main is not None and main is not avr:
         return _plays_network(main)
     return current in NETWORK_INPUTS
+
+
+def _level(value: PlayerOptionValueType) -> int:
+    """Return an LFE or Bass Sync level within what the receiver takes, -10..0 dB."""
+    return max(LEVEL_MIN, min(0, int(cast("int", value))))
+
+
+def _receiver_setting_command(avr: DenonAVR, key: str, option_value: PlayerOptionValueType) -> Any:
+    """
+    Return the command that changes a setting of the whole receiver, None for another key.
+
+    :param avr: The main zone of the receiver.
+    :param key: The option key.
+    :param option_value: The new value.
+    """
+    match key:
+        case "speaker_preset":
+            return avr.async_speaker_preset(int(cast("str", option_value)))
+        case "cinema_eq":
+            return (
+                avr.soundmode.async_cinema_eq_on()
+                if option_value
+                else avr.soundmode.async_cinema_eq_off()
+            )
+        case "center_spread":
+            return (
+                avr.soundmode.async_center_spread_on()
+                if option_value
+                else avr.soundmode.async_center_spread_off()
+            )
+        case "neural_x":
+            return (
+                avr.soundmode.async_neural_x_on()
+                if option_value
+                else avr.soundmode.async_neural_x_off()
+            )
+        case "loudness_management":
+            return (
+                avr.soundmode.async_loudness_management_on()
+                if option_value
+                else avr.soundmode.async_loudness_management_off()
+            )
+        case "dialog_enhancer":
+            return avr.soundmode.async_dialog_enhancer(cast("Any", option_value))
+        case "subwoofer":
+            return avr.vol.async_subwoofer_on() if option_value else avr.vol.async_subwoofer_off()
+        case "lfe":
+            return avr.vol.async_lfe(_level(option_value))
+        case "bass_sync":
+            return avr.vol.async_bass_sync(_level(option_value))
+        case "dirac_filter":
+            return avr.dirac.async_dirac_filter(cast("Any", option_value))
+        case "hdmi_output":
+            return avr.async_hdmi_output(cast("Any", option_value))
+    return None
 
 
 def _select(key: str, value: str, choices: tuple[str, ...]) -> PlayerOption:
@@ -654,7 +728,9 @@ class DenonZonePlayer(PlayerProtocol):
                 minutes = int(cast("int", option_value))
                 command = avr.async_sleep("OFF" if minutes <= 0 else min(minutes, 119))
             case _:
-                raise PlayerCommandFailed(f"{self.display_name}: unknown option {option_key}")
+                command = _receiver_setting_command(avr, option_key, option_value)
+                if command is None:
+                    raise PlayerCommandFailed(f"{self.display_name}: unknown option {option_key}")
         await self._command(description, command)
         # the receiver needs a moment for tone control and Audyssey; read them back
         if not self.receiver.telnet_connected:
@@ -822,7 +898,9 @@ class DenonZonePlayer(PlayerProtocol):
 
         Only a zone that still plays the network is touched: a film never ends.
         """
-        if not _plays_network(self.avr, self.receiver.zones[ZONE_MAIN]):
+        if not self._switches_zones() or not _plays_network(
+            self.avr, self.receiver.zones[ZONE_MAIN]
+        ):
             return
         action = self.get_config_value(CONF_LEAVE_ACTION, LEAVE_OFF)
         if action == LEAVE_KEEP:
@@ -870,11 +948,22 @@ class DenonZonePlayer(PlayerProtocol):
             for source in inputs
             if source.lower() not in NETWORK_INPUTS and source.lower() != ZONE_FOLLOWS_MAIN
         ]
+        entries: list[ConfigEntry] = []
+        if self.zone == ZONE_MAIN:
+            entries.append(
+                ConfigEntry(
+                    key=CONF_SWITCH_ZONES,
+                    category="zones",
+                    type=ConfigEntryType.BOOLEAN,
+                    default_value=True,
+                    advanced=True,
+                )
+            )
         leave_options = [ConfigValueOption(value=LEAVE_OFF)]
         if own_inputs:
             leave_options.append(ConfigValueOption(value=LEAVE_INPUT))
         leave_options.append(ConfigValueOption(value=LEAVE_KEEP))
-        entries = [
+        entries += [
             ConfigEntry(
                 key=CONF_LEAVE_ACTION,
                 category="zones",
@@ -913,6 +1002,19 @@ class DenonZonePlayer(PlayerProtocol):
                 create_sample_rates_config_entry(max_sample_rate=192000, max_bit_depth=24),
             ]
         return entries
+
+    def _switches_zones(self) -> bool:
+        """
+        Return whether the provider switches zones by itself, as set on the receiver's player.
+
+        Off, a zone is never switched off or to another input because it left the music,
+        was taken out of a group, or another zone started music of its own: the user
+        switches it. What the user asks for directly (grouping, power) still happens.
+        """
+        main = self.receiver.protocols.get(ZONE_MAIN)
+        if main is None:
+            return True
+        return bool(main.get_config_value(CONF_SWITCH_ZONES, True))
 
     def _polls_receiver(self) -> bool:
         """Return whether this zone reads the receiver's state for every zone."""
@@ -1129,6 +1231,70 @@ class DenonZonePlayer(PlayerProtocol):
                     ],
                 )
             )
+        options += self._receiver_setting_options()
+        return options
+
+    def _receiver_setting_options(self) -> list[PlayerOption]:
+        """
+        Return the settings of the whole receiver that it reported, as player options.
+
+        Like the receiver settings of Yamaha MusicCast, they show on the receiver's player
+        only. The receiver reports most of them over telnet only: without telnet they do
+        not show. What it decodes right now is shown, not set.
+        """
+        avr = self.avr
+        soundmode = avr.soundmode
+        vol = avr.vol
+        options: list[PlayerOption] = []
+        if avr.power == "ON" and avr.sound_mode_raw:
+            options.append(
+                PlayerOption(
+                    key=OPT_DECODER,
+                    name="Decoder",
+                    type=PlayerOptionType.STRING,
+                    value=str(avr.sound_mode_raw).title(),
+                    read_only=True,
+                )
+            )
+        preset = avr.speaker_preset
+        if preset is not None and str(preset) in SPEAKER_PRESET_CHOICES:
+            options.append(_select(OPT_SPEAKER_PRESET, str(preset), SPEAKER_PRESET_CHOICES))
+        for key, name, value in (
+            (OPT_CINEMA_EQ, "Cinema EQ", soundmode.cinema_eq),
+            (OPT_CENTER_SPREAD, "Center Spread", soundmode.center_spread),
+            (OPT_NEURAL_X, "Neural:X", soundmode.neural_x),
+            (OPT_LOUDNESS_MANAGEMENT, "Loudness management", soundmode.loudness_management),
+            (OPT_SUBWOOFER, "Subwoofer", vol.subwoofer),
+        ):
+            if value is not None:
+                options.append(
+                    PlayerOption(
+                        key=key, name=name, type=PlayerOptionType.BOOLEAN, value=bool(value)
+                    )
+                )
+        for key, value, choices in (
+            (OPT_DIALOG_ENHANCER, soundmode.dialog_enhancer, DIALOG_ENHANCER_CHOICES),
+            (OPT_DIRAC_FILTER, avr.dirac.dirac_filter, DIRAC_FILTER_CHOICES),
+            (OPT_HDMI_OUTPUT, avr.hdmi_output, HDMI_OUTPUT_CHOICES),
+        ):
+            if value in choices:
+                options.append(_select(key, cast("str", value), choices))
+        for key, name, level in (
+            (OPT_LFE, "LFE", vol.lfe),
+            (OPT_BASS_SYNC, "Bass Sync", vol.bass_sync),
+        ):
+            if level is not None:
+                options.append(
+                    PlayerOption(
+                        key=key,
+                        name=name,
+                        type=PlayerOptionType.INTEGER,
+                        value=int(level),
+                        min_value=LEVEL_MIN,
+                        max_value=0,
+                        step=1,
+                    )
+                )
         return options
 
     async def _command(self, description: str, command: Any) -> None:
@@ -1347,6 +1513,8 @@ class DenonZonePlayer(PlayerProtocol):
         They would hear its stream too, as the receiver has one; zones on another input,
         such as the TV, are not touched.
         """
+        if not self._switches_zones():
+            return
         for zone, protocol in list(self.receiver.protocols.items()):
             if zone != self.zone and zone not in self._grouped:
                 try:

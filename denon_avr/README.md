@@ -149,6 +149,17 @@ that changes them; a command reads the zones back, not the settings.
 Some settings are only known over telnet (dimmer, sleep timer, ECO mode): their options appear
 once telnet reported them. Tone control and the Audyssey settings are read over HTTP.
 
+Settings of the whole receiver show on the receiver's player only, as Yamaha MusicCast does:
+speaker preset, Cinema EQ, Center Spread, Dialog Enhancer, Neural:X, loudness management,
+subwoofer, LFE and Bass Sync (-10..0 dB), Dirac Live filter and HDMI output. `denonavr` learns them
+over telnet, so each shows once the receiver reported it. The decoder the receiver uses right now
+(`sound_mode_raw`, such as Dolby Atmos or Multi Ch In) is a read-only option while the receiver is
+on.
+
+"Switch zones automatically" on the receiver's player (advanced, on by default) is the safety line
+for receivers that behave differently: off, `leave_music` and the switching off of other zones on
+the network do nothing, so the provider never switches a zone by itself.
+
 All receivers share one `httpx.AsyncClient`, made in a worker thread when the provider starts and
 closed when it unloads: without it, `denonavr` makes a new client, and loads the SSL certificates
 in the event loop, for every request. The SSDP search runs in a worker thread with an event loop of
