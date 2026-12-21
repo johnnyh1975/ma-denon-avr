@@ -47,10 +47,40 @@ def _telnet_receiver(**state: Any) -> tuple[DenonReceiver, SimpleNamespace]:
     return receiver, fake
 
 
-async def test_setup_connects_telnet_and_listens_to_it() -> None:
-    """With telnet on, setup registers for every event and connects."""
+async def test_setup_alone_opens_no_telnet() -> None:
+    """Telnet waits until the provider accepted the receiver: a second address opens none."""
     receiver, fake = _telnet_receiver()
     await receiver.async_setup()
+    receiver.ensure_telnet()
+    await receiver.async_close()
+
+    fake.register_callback.assert_not_called()
+    fake.async_telnet_connect.assert_not_awaited()
+    # nothing was registered, so nothing is unregistered (the library would raise)
+    fake.unregister_callback.assert_not_called()
+    fake.async_telnet_disconnect.assert_not_awaited()
+
+
+async def test_closing_twice_disconnects_once() -> None:
+    """A connection closed by the provider and again on unload disconnects telnet once."""
+    receiver, fake = _telnet_receiver()
+    await receiver.async_setup()
+    await receiver.async_start_telnet()
+
+    await receiver.async_close()
+    await receiver.async_close()
+    await receiver.async_start_telnet()
+
+    fake.unregister_callback.assert_called_once()
+    fake.async_telnet_disconnect.assert_awaited_once()
+    fake.async_telnet_connect.assert_awaited_once()
+
+
+async def test_setup_connects_telnet_and_listens_to_it() -> None:
+    """With telnet on, setup and start register for every event and connect."""
+    receiver, fake = _telnet_receiver()
+    await receiver.async_setup()
+    await receiver.async_start_telnet()
 
     fake.register_callback.assert_called_once_with("ALL", receiver._on_telnet_event)
     fake.async_telnet_connect.assert_awaited_once()
@@ -90,6 +120,7 @@ async def test_a_refused_telnet_falls_back_to_polling() -> None:
     fake.async_telnet_connect.side_effect = OSError("connection refused")
 
     await receiver.async_setup()
+    await receiver.async_start_telnet()
 
     assert receiver.available
     assert not receiver.telnet_connected
@@ -99,6 +130,7 @@ async def test_lost_telnet_reconnects_in_the_background() -> None:
     """After an update with telnet lost, one reconnect runs, not one per update."""
     receiver, fake = _telnet_receiver()
     await receiver.async_setup()
+    await receiver.async_start_telnet()
     fake.telnet_connected = False
     fake.async_telnet_connect.reset_mock()
     gate = asyncio.Event()
@@ -121,6 +153,7 @@ async def test_close_disconnects_telnet_and_stops_listening() -> None:
     """Closing the receiver unregisters from telnet and disconnects."""
     receiver, fake = _telnet_receiver()
     await receiver.async_setup()
+    await receiver.async_start_telnet()
 
     await receiver.async_close()
 
@@ -133,6 +166,7 @@ async def test_without_telnet_nothing_connects() -> None:
     receiver, fake = _telnet_receiver()
     receiver.use_telnet = False
     await receiver.async_setup()
+    await receiver.async_start_telnet()
     receiver.ensure_telnet()
 
     fake.register_callback.assert_not_called()
@@ -158,4 +192,4 @@ async def test_a_telnet_change_shows_on_the_player_at_once(scenario: Scenario) -
     zone.receiver._on_telnet_event(ZONE_MAIN, "MV", "50")
     await scenario.settle()
 
-    assert _player(zone).volume_level == 50
+    assert _player(zone).volume_level == 62

@@ -65,6 +65,7 @@ from .constants import (
     CONF_OUTPUTS_TAKEN_OVER,
     CONF_PLAYBACK_INPUT,
     CONF_SWITCH_ZONES,
+    CONF_VOLUME_MAX_DB,
     DLNA_DOMAIN,
     HEOS_DOMAIN,
     LEAVE_INPUT,
@@ -101,7 +102,8 @@ from .constants import (
     SLEEP_CHOICES,
     TAKEN_OVER_LEAVE,
     TAKEN_OVER_LISTEN,
-    VOLUME_MAX_LEVEL,
+    VOLUME_MAX_DB_DEFAULT,
+    VOLUME_MAX_DB_LIMIT,
     ZONE_FOLLOWS_MAIN,
     ZONE_IDENTIFIERS,
     ZONE_MAIN,
@@ -492,6 +494,15 @@ class DenonZonePlayer(PlayerProtocol):
                     *(ConfigValueOption(title=f"{source}", value=source) for source in inputs),
                 ],
             ),
+            ConfigEntry(
+                key=CONF_VOLUME_MAX_DB,
+                category="receiver",
+                type=ConfigEntryType.INTEGER,
+                default_value=VOLUME_MAX_DB_DEFAULT,
+                range=(0, VOLUME_MAX_DB_LIMIT),
+                required=False,
+                advanced=True,
+            ),
             *self._zone_config_entries(inputs),
             # kept by the provider itself; declared so the stored value is read back
             ConfigEntry(
@@ -588,8 +599,14 @@ class DenonZonePlayer(PlayerProtocol):
     async def poll(self) -> None:
         """Read the state of the receiver over HTTP, and of the stream a second zone plays."""
         if self._polls_receiver():
-            with contextlib.suppress(*UNREACHABLE_ERRORS):
+            try:
                 await self.receiver.async_update()
+            except UNREACHABLE_ERRORS:
+                pass
+            except RuntimeError:
+                # the HTTP client was closed under a poll in flight: the provider unloads
+                if not self.receiver.closed:
+                    raise
         if self._streaming:
             await self._read_stream_state()
         if (
@@ -668,13 +685,13 @@ class DenonZonePlayer(PlayerProtocol):
 
     async def volume_set(self, volume_level: int) -> None:
         """
-        Set the volume (0..100 is the receiver's 0..98 scale).
+        Set the volume: 0..100 is -80 dB up to the loudest volume set for the zone.
 
         On the main player the volume follows the zone the music plays in.
         """
         zone = self._music_zones()[0] if self.zone == ZONE_MAIN else self.zone
         avr = self.receiver.zones[zone]
-        volume_db = db_from_level(volume_level, VOLUME_MAX_LEVEL)
+        volume_db = db_from_level(volume_level, self._volume_max_db())
         if zone != ZONE_MAIN:
             # Zone 2 and 3 take whole dB only and ignore a half step without a word
             volume_db = float(round(volume_db))
@@ -841,6 +858,10 @@ class DenonZonePlayer(PlayerProtocol):
         await super().on_detach()
         # the zones still there no longer show this one synced
         self._sync_groups()
+        # the last zone player of the receiver gone: the provider closes the connection and
+        # its telnet slot, which another controller may want
+        if not self.receiver.protocols and self.receiver.on_unused is not None:
+            await self.receiver.on_unused(self.receiver)
 
     def cancel_timers(self) -> None:
         """Call off the delayed work of this zone: it leaves, or the provider unloads."""
@@ -1070,11 +1091,11 @@ class DenonZonePlayer(PlayerProtocol):
             self._attr_powered = (
                 None if all(p is None for p in powers) else any(p == "ON" for p in powers)
             )
-            self._attr_volume_level = level_from_db(zones[0].volume)
+            self._attr_volume_level = level_from_db(zones[0].volume, self._volume_max_db())
             self._attr_volume_muted = all(bool(zone.muted) for zone in zones)
         else:
             self._attr_powered = None if avr.power is None else avr.power == "ON"
-            self._attr_volume_level = level_from_db(avr.volume)
+            self._attr_volume_level = level_from_db(avr.volume, self._volume_max_db())
             self._attr_volume_muted = avr.muted
         self._attr_source_list = [
             PlayerSource(id=source, name=source, passive=False, is_input=True)
@@ -1116,6 +1137,14 @@ class DenonZonePlayer(PlayerProtocol):
             if zone in self.receiver.protocols and self.receiver.protocols[zone].hears_network()
         }
 
+    def _volume_max_db(self) -> float:
+        """Return the receiver volume in dB that level 100 stands for, 0..18."""
+        try:
+            value = float(self.get_config_value(CONF_VOLUME_MAX_DB, VOLUME_MAX_DB_DEFAULT))
+        except TypeError, ValueError:
+            return float(VOLUME_MAX_DB_DEFAULT)
+        return max(0.0, min(value, float(VOLUME_MAX_DB_LIMIT)))
+
     def _check_takeover(self) -> None:
         """
         End the music of the receiver's player when its zone leaves the network input.
@@ -1129,13 +1158,9 @@ class DenonZonePlayer(PlayerProtocol):
         avr = self.receiver.zones[zone]
         on_network = _plays_network(avr, self.receiver.zones[ZONE_MAIN])
         seen, self._network_seen = self._network_seen, (zone, on_network)
-        if (
-            seen == (zone, True)
-            and not on_network
-            and avr.power == "ON"
-            and self.player is not None
-            and self.has_music()
-        ):
+        if seen != (zone, True) or on_network or avr.power != "ON" or self.player is None:
+            return
+        if self.has_music():
             self.logger.info(
                 "%s switched to %s: the music of %s ends",
                 zone,
@@ -1143,6 +1168,47 @@ class DenonZonePlayer(PlayerProtocol):
                 self.display_name,
             )
             self.mass.create_task(self._stop_player(self.player))
+        elif group_id := self._foreign_group():
+            # a member of another player's group: it leaves the group, and the music of
+            # the others plays on
+            self.logger.info(
+                "%s switched to %s: %s leaves the group",
+                zone,
+                avr.input_func,
+                self.display_name,
+            )
+            self.mass.create_task(self._leave_group(group_id, self.player))
+
+    def _foreign_group(self) -> str | None:
+        """Return the leader or group player whose music the receiver's player plays, if any."""
+        player = self.player
+        if player is None:
+            return None
+        group_id = player.synced_to or player.active_group
+        if group_id is None or group_id == player.player_id:
+            return None
+        leader = self.mass.players.get_player(group_id)
+        if leader is None or leader.playback_state not in (
+            PlaybackState.PLAYING,
+            PlaybackState.PAUSED,
+        ):
+            return None
+        return group_id
+
+    async def _leave_group(self, group_id: str, player: Player) -> None:
+        """
+        Take the player out of the group it plays in, as the server: not as the user.
+
+        :param group_id: The sync leader or group player.
+        :param player: The player of this zone.
+        """
+        try:
+            with system_auth_context():
+                await self.mass.players.cmd_set_members(
+                    group_id, player_ids_to_remove=[player.player_id]
+                )
+        except MusicAssistantError as err:
+            self.logger.warning("%s could not leave its group: %s", player.name, err)
 
     def _build_options(self) -> list[PlayerOption]:
         """Return the sound settings the receiver reported, as player options."""
@@ -1311,6 +1377,13 @@ class DenonZonePlayer(PlayerProtocol):
         except (*UNREACHABLE_ERRORS, DenonAvrError) as err:
             raise PlayerCommandFailed(
                 f"{self.display_name}: {description} failed, the receiver does not answer: {err}"
+            ) from err
+        except RuntimeError as err:
+            # the HTTP client was closed under the command: the provider unloads
+            if not self.receiver.closed:
+                raise
+            raise PlayerCommandFailed(
+                f"{self.display_name}: {description} failed, the connection was closed"
             ) from err
         if not self.receiver.telnet_connected:
             # without telnet nothing tells us the new state: read it back right away

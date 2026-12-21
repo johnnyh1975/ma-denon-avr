@@ -81,8 +81,8 @@ The main zone's protocol is a control protocol, which reports no playback state 
 Music Assistant can not see a takeover there by itself: when the zone of the receiver's player goes
 from a network input to another input while that player plays Music Assistant's music by itself,
 the provider stops the player's queue (only that change counts, so music that starts while the TV
-still plays goes on). As a member of a group the player plays nothing of its own, so this does not
-fire there yet. A
+still plays goes on). As a member of another player's group, the player leaves that group on the
+same change, and the music of the others plays on. A
 second zone on an input of its own reports that input as playing, so Music Assistant treats it as a
 takeover, does not power the zone off as idle, and ends the zone's queue. When another app (the
 HEOS app, Spotify Connect) takes the renderer that a zone streams to, the provider sees another URI
@@ -109,8 +109,12 @@ modelled on Yamaha MusicCast:
 - **Sample rate** (Zone 2/3), as for DLNA players: the zones stream to the renderer.
 
 Pause in a second zone stops its stream and resumes it where it was (`stops_on_pause`): a paused
-UPnP stream would stall. To cap the volume, use Music Assistant's own "Maximum volume" setting of
-the player.
+UPnP stream would stall.
+
+Volume: 0..100 in Music Assistant is -80 dB up to the "Volume at 100" of the zone (advanced,
+0 dB by default, up to +18 dB), in steps of 0.5 dB (whole dB in Zone 2/3). A volume above it, set
+on the receiver itself, shows as 100. To cap the volume further, use Music Assistant's own
+"Maximum volume" setting of the player; it also clamps changes made on the receiver's knob.
 
 Switching the main zone on while Zone 2 plays: if the main zone is on its network input it hears
 Zone 2's music and shows synced to it, and play on the receiver's player goes to Zone 2.

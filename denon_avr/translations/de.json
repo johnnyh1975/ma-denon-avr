@@ -62,6 +62,10 @@
     "switch_zones": {
       "label": "Zonen automatisch schalten",
       "description": "An: Eine Zone, die die Musik verlässt, aus einer Gruppe genommen wird oder die Musik einer anderen Zone hören würde, wird ausgeschaltet oder umgeschaltet, wie für die Zone eingestellt. Aus: Der Provider schaltet keine Zone von selbst; Gruppieren und Ein/Aus funktionieren weiter."
+    },
+    "volume_max_db": {
+      "label": "Lautstärke bei 100",
+      "description": "Die Receiver-Lautstärke in dB, für die 100 in Music Assistant steht: 0 ist der Referenzpegel (80 in der Anzeige des Receivers) und schon sehr laut. Bis +18, das Maximum des Receivers. 0 in Music Assistant ist immer -80 dB. Die Lautstärke für Ansagen folgt dieser Skala."
     }
   },
   "player_options": {

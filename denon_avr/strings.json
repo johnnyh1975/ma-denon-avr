@@ -59,6 +59,10 @@
     "switch_zones": {
       "label": "Switch zones automatically",
       "description": "On: a zone that leaves the music, is taken out of a group, or would hear another zone's music is switched off or to an input, as set for that zone. Off: the provider never switches a zone by itself; grouping and power still work."
+    },
+    "volume_max_db": {
+      "label": "Volume at 100",
+      "description": "The receiver volume that Music Assistant's 100 stands for, in dB: 0 is the reference level (80 on the receiver's display), already very loud. Up to +18, the receiver's maximum. 0 on Music Assistant's scale is always -80 dB. The announcement levels follow this scale."
     }
   },
   "player_options": {

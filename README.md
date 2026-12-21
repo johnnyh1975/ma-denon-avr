@@ -29,12 +29,16 @@ DLNA renderer (or a Sendspin bridge on AirPlay).
   The current decoder (for example Dolby Atmos) is shown as information.
 - **Never ends a film**: switching a player off only switches off zones that still play music
   from the network. The other way round, switching the receiver to the TV while its player plays
-  Music Assistant's music by itself ends that queue (not yet while the receiver's player is a
-  member of a group), and a zone on the TV or another input of its own shows as playing that input.
+  Music Assistant's music by itself ends that queue; as a member of another player's group it
+  leaves the group and the others play on. A zone on the TV or another input of its own shows as
+  playing that input.
+- **No +18 dB by accident**: 100 in Music Assistant is the reference level, 0 dB (80 on the
+  receiver's display), and 0 is -80 dB. The advanced player setting "Volume at 100" raises that up
+  to the receiver's +18 dB. A volume set louder on the receiver itself shows as 100.
 - **Announcements at a sensible level**: the receiver's volume scale is in decibels, so Music
   Assistant's default (85 % louder) would be far too loud. Each zone player starts with
-  announcements 6 steps (6 dB) above the music, between 30 and 65; change it in the player's
-  announcement settings.
+  announcements 8 steps (some 6 dB) above the music, between 38 (-50 dB) and 81 (-15 dB); change
+  it in the player's announcement settings.
 - **Works next to Home Assistant**: it talks HTTP, which takes any number of clients. Telnet is an
   opt-in setting.
 
