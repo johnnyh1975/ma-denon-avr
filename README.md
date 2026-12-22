@@ -53,10 +53,15 @@ DLNA renderer (or a Sendspin bridge on AirPlay).
 
 ### If you use the HEOS provider
 
-Nothing changes by itself. The receiver's HEOS player stays and keeps playing. To use this
-provider's player instead, open its settings and use **Take over from the HEOS player**: the
-receiver's AirPlay and DLNA output move to this player and the HEOS player is switched off. Switch
-it on again in its settings if you use HEOS groups; it stays on then.
+Nothing changes by itself. The receiver's HEOS player stays and keeps playing, and the receiver
+shows up twice in the player list: the HEOS player, and this provider's player, greyed out as not
+available. That is expected: the receiver's AirPlay and DLNA output are still on the HEOS player,
+so this one has nothing to play through.
+
+To use this provider's player instead, open the settings of the greyed-out player and use **Take
+over from the HEOS player**: the receiver's AirPlay and DLNA output move to this player and the
+HEOS player is switched off. Automations that use the HEOS player need the new player then. Switch
+the HEOS player on again in its settings if you use HEOS groups; it stays on then.
 
 ## Settings
 
