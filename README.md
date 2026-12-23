@@ -107,6 +107,10 @@ zone):
   zones on that input off (or as set above), whoever plays there.
 - An announcement to Zone 2 or Zone 3 while another zone plays music from Music Assistant is
   refused: it would take the receiver's one network stream. Announce on the receiver's player.
+- If Zone 2 or Zone 3 stops after about two hours of music without a break, set the zone player's
+  playback quality to "Lossless, compressed". One receiver (AVR-S760H) was
+  [reported](https://github.com/music-assistant/support/issues/7635) to end an uncompressed stream
+  after 2 GiB, with the HEOS provider; whether other models do the same is not known.
 - Switching the receiver to the TV while its player is a member of a group (for example led by an
   AirPlay speaker) does not end the music yet.
 
