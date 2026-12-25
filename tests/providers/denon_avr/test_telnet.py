@@ -183,6 +183,10 @@ async def test_the_poll_slows_down_while_telnet_pushes(scenario: Scenario) -> No
     fakes[ZONE_MAIN].telnet_healthy = True
     assert zone.poll_interval == POLL_INTERVAL_TELNET
 
+    # telnet does not report what the renderer plays: a zone that streams polls on
+    zone._streaming = True
+    assert zone.poll_interval == POLL_INTERVAL
+
 
 async def test_a_telnet_change_shows_on_the_player_at_once(scenario: Scenario) -> None:
     """A volume change telnet reports reaches the player without a poll."""

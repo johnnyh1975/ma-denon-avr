@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import re
+import socket
 from typing import Any, cast
 
 import httpx
@@ -20,6 +22,8 @@ from .constants import (
     CONF_MANUAL_IPS,
     CONF_SSDP_DISCOVERY,
     CONF_USE_TELNET,
+    DESCRIPTION_RETRIES,
+    DESCRIPTION_RETRY_DELAY,
     DOMAIN,
     EXTRA_ZONES,
     REDISCOVERY_INTERVAL,
@@ -45,16 +49,41 @@ def protocol_id_for(receiver_id: str, zone: str) -> str:
     return f"{DOMAIN}_{clean}_{zone.lower()}"
 
 
+async def resolve_host(host: str) -> str:
+    """
+    Return the IPv4 address of a host, or the host itself when it is none or unknown.
+
+    AirPlay, DLNA and the media renderer of a receiver are found by its IP address, so a
+    host name from the settings is resolved before it is used.
+
+    :param host: An IP address or a host name.
+    """
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return host
+    try:
+        found = await asyncio.get_running_loop().getaddrinfo(host, None, family=socket.AF_INET)
+    except OSError, UnicodeError:
+        return host
+    return str(found[0][4][0]) if found else host
+
+
 class DenonAvrProvider(PlayerProvider):
     """Player provider for Denon and Marantz AV receivers (control, no audio of its own)."""
 
     _receivers: dict[str, DenonReceiver]
     _discovery_lock: asyncio.Lock
     _http_client: httpx.AsyncClient | None
+    _undescribed: dict[str, int]
 
     async def handle_async_init(self) -> None:
         """Set up the provider's own state and the HTTP client all receivers share."""
         self._receivers = {}
+        # how often a receiver answered without its description, by address
+        self._undescribed = {}
         self._discovery_lock = asyncio.Lock()
         # making a client loads the SSL certificates: not in the event loop
         self._http_client = await asyncio.to_thread(httpx.AsyncClient)
@@ -102,6 +131,7 @@ class DenonAvrProvider(PlayerProvider):
     async def unload(self, is_removed: bool = False) -> None:
         """Close the connections to the receivers."""
         self.mass.cancel_timer(f"{self.instance_id}_rediscover")
+        self.mass.cancel_timer(f"{self.instance_id}_undescribed")
         # a discovery that runs right now sees self.unloading and stops
         async with self._discovery_lock:
             for receiver in self._receivers.values():
@@ -123,7 +153,9 @@ class DenonAvrProvider(PlayerProvider):
             hosts = set(cast("list[str]", self.config.get_value(CONF_MANUAL_IPS) or []))
             if self.config.get_value(CONF_SSDP_DISCOVERY, True):
                 hosts.update(await self._async_ssdp_hosts())
-            for host in sorted(h.strip() for h in hosts if h.strip()):
+            # a host name and the address behind it are one receiver
+            addresses = {await resolve_host(h.strip()) for h in hosts if h.strip()}
+            for host in sorted(addresses):
                 if self._stopping():
                     return
                 try:
@@ -245,6 +277,20 @@ class DenonAvrProvider(PlayerProvider):
             self.logger.debug("Receiver at %s is not available: %s", host, err)
             await receiver.async_close()
             return None
+        if not receiver.described:
+            tries = self._undescribed[host] = self._undescribed.get(host, 0) + 1
+            if tries <= DESCRIPTION_RETRIES:
+                # without the serial number its players would get other ids, and with them
+                # default settings: ask again once it has started
+                self.logger.info("Receiver at %s is still starting, trying again soon", host)
+                await receiver.async_close()
+                self.mass.call_later(
+                    DESCRIPTION_RETRY_DELAY,
+                    self.discover_players,
+                    task_id=f"{self.instance_id}_undescribed",
+                )
+                return None
+        self._undescribed.pop(host, None)
         mac = await get_mac_address(host)
         receiver.mac_address = mac if is_valid_mac_address(mac) else None
         receiver.receiver_id = receiver.serial_number or receiver.mac_address or host

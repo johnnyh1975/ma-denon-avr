@@ -12,7 +12,7 @@ from __future__ import annotations
 import contextlib
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import AsyncMock, PropertyMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 from async_upnp_client.exceptions import UpnpError
@@ -26,8 +26,13 @@ from music_assistant.constants import (
 )
 from music_assistant.providers.denon_avr import provider as provider_module
 from music_assistant.providers.denon_avr.constants import (
+    CONF_LEAVE_ACTION,
+    CONF_PLAYBACK_INPUT,
     CONF_VOLUME_MAX_DB,
+    LEAVE_KEEP,
     OPT_MUSIC_ZONE,
+    POLL_INTERVAL,
+    POLL_INTERVAL_OFFLINE,
     VOLUME_MAX_DB_LIMIT,
     ZONE_2,
     ZONE_3,
@@ -309,6 +314,147 @@ async def test_an_announcement_in_zone_2_leaves_the_receivers_music(scenario: Sc
     assert _queue_state(scenario, player_id) == PlaybackState.PLAYING
 
 
+async def test_a_stale_renderer_is_found_again_before_other_music_ends(
+    scenario: Scenario,
+) -> None:
+    """The renderer found earlier is gone: it is searched again, and nothing stops if it stays so."""
+    main, extra, _ = await _receiver_with_zones(scenario, ZONE_2)
+    stale = _fake_renderer()
+    stale.async_update = AsyncMock(side_effect=UpnpError("gone"))
+    forget = MagicMock()
+    main.receiver.renderer = cast(
+        "Any",
+        SimpleNamespace(
+            async_get_device=AsyncMock(side_effect=[stale, UpnpError("no renderer")]),
+            forget=forget,
+        ),
+    )
+    main_id = _player(main).player_id
+    await scenario.play(main_id)
+
+    with pytest.raises(PlayerCommandFailed):
+        await extra[ZONE_2].play_media(
+            cast("Any", SimpleNamespace(title="x", uri="x", media_type=MediaType.TRACK))
+        )
+    await scenario.idle()
+
+    forget.assert_called_once()
+    assert _queue_state(scenario, main_id) == PlaybackState.PLAYING
+
+
+async def test_zone_3_takes_the_stream_of_zone_2(scenario: Scenario) -> None:
+    """Also when Zone 2 is set to do nothing: its queue ends, or it would claim Zone 3's music."""
+    main, extra, _ = await _receiver_with_zones(scenario, ZONE_2, ZONE_3)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    scenario.mass.config.set_protocol_value(
+        extra[ZONE_2].protocol_id, CONF_LEAVE_ACTION, LEAVE_KEEP
+    )
+    zone2_id, zone3_id = (_player(extra[zone]).player_id for zone in (ZONE_2, ZONE_3))
+    await scenario.play(zone2_id)
+
+    await scenario.play(zone3_id)
+    await scenario.advance(15)
+
+    assert _queue_state(scenario, zone2_id) != PlaybackState.PLAYING
+    assert _queue_state(scenario, zone3_id) == PlaybackState.PLAYING
+    assert not extra[ZONE_2].has_music()
+
+
+async def test_a_zone_that_leaves_ends_its_stream(scenario: Scenario) -> None:
+    """A provider reload or a player switched off: no stream plays on that nobody can stop."""
+    main, extra, _ = await _receiver_with_zones(scenario, ZONE_2)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    await scenario.play(_player(extra[ZONE_2]).player_id)
+    renderer.async_stop.reset_mock()
+    # Music Assistant logs that the queue lost its player
+    scenario.expect_log("Failed to stop queue")
+
+    await scenario.mass.players.unregister(extra[ZONE_2].protocol_id)
+
+    renderer.async_stop.assert_awaited_once()
+
+
+async def test_an_offline_receiver_is_asked_less_often(scenario: Scenario) -> None:
+    """Each try waits for the timeout and holds up the other players; the renderer is not asked."""
+    main, extra, _ = await _receiver_with_zones(scenario, ZONE_2)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    await scenario.play(_player(extra[ZONE_2]).player_id)
+    assert main.poll_interval == POLL_INTERVAL
+    renderer.async_update.reset_mock()
+
+    main.receiver.available = False
+    await extra[ZONE_2].poll()
+
+    assert main.poll_interval == POLL_INTERVAL_OFFLINE
+    renderer.async_update.assert_not_awaited()
+
+
+# --- the input for playback, with the zone already on ---
+
+
+async def test_playback_selects_the_input_of_a_zone_that_is_on(scenario: Scenario) -> None:
+    """The main zone is on the TV: playback switches it to the input picked for playback."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    scenario.mass.config.set_protocol_value(zone.protocol_id, CONF_PLAYBACK_INPUT, "HEOS Music")
+
+    await scenario.play(_player(zone).player_id)
+
+    fakes[ZONE_MAIN].async_set_input_func.assert_awaited_once_with("HEOS Music")
+
+
+async def test_playback_leaves_a_network_input_alone(scenario: Scenario) -> None:
+    """The zone is on AirPlay already: selecting another network input would cut the music."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    scenario.mass.config.set_protocol_value(zone.protocol_id, CONF_PLAYBACK_INPUT, "HEOS Music")
+    fakes[ZONE_MAIN].input_func = "AirPlay"
+
+    await scenario.play(_player(zone).player_id)
+
+    fakes[ZONE_MAIN].async_set_input_func.assert_not_awaited()
+
+
+async def test_music_in_zone_2_reaches_it_from_the_turntable(scenario: Scenario) -> None:
+    """With "Music plays in" on Zone 2, which is on, the zone leaves the turntable for the music."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    fakes[ZONE_2].power = "ON"
+    extra[ZONE_2].refresh()
+    await main.set_option(OPT_MUSIC_ZONE, ZONE_2)
+
+    await scenario.play(_player(main).player_id)
+
+    fakes[ZONE_2].async_set_input_func.assert_awaited_once_with("HEOS Music")
+    fakes[ZONE_MAIN].async_set_input_func.assert_not_awaited()
+
+
+async def test_a_renamed_network_input_is_recognised(scenario: Scenario) -> None:
+    """The user named the network input "Musik" on the receiver: it is no foreign source."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    fake = fakes[ZONE_2]
+    fake.input_func_list = ["Phono", "Musik"]
+    fake.input = SimpleNamespace(_input_func_map={"Phono": "PHONO", "Musik": "NET"})
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+    zone2_id = _player(extra[ZONE_2]).player_id
+
+    await scenario.play(zone2_id)
+    await scenario.advance(15)
+
+    fake.async_set_input_func.assert_awaited_once_with("Musik")
+    assert extra[ZONE_2].active_source != "Musik"
+    assert _queue_state(scenario, zone2_id) == PlaybackState.PLAYING
+
+
 # --- zones the receiver does not have ---
 
 
@@ -550,3 +696,35 @@ async def test_100_is_0_db_unless_raised(scenario: Scenario) -> None:
     await scenario.mass.players.cmd_volume_set(player.player_id, 100)
     await scenario.idle()
     fakes[ZONE_MAIN].async_set_volume.assert_awaited_with(18.0)
+
+
+async def test_every_level_of_zone_2_reads_back_as_it_was_set(scenario: Scenario) -> None:
+    """Zone 2 takes whole dB only: a level that reads back one off would stop volume up."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    zone = extra[ZONE_2]
+    for level in range(101):
+        await zone.volume_set(level)
+        zone.refresh()
+        assert zone.volume_level == level
+        assert fakes[ZONE_2].volume == round(fakes[ZONE_2].volume)
+
+    # a volume set on the receiver itself shows as it is
+    fakes[ZONE_2].volume = -40.0
+    zone.refresh()
+    assert zone.volume_level == 50
+    assert main.volume_level == 50
+
+
+async def test_over_telnet_the_main_zone_gets_whole_db(scenario: Scenario) -> None:
+    """The library cuts a half step off over telnet: the provider rounds it instead."""
+    zone, _, fakes = await _receiver_with_airplay(scenario)
+    zone.receiver.use_telnet = True
+    fakes[ZONE_MAIN].telnet_connected = True
+    fakes[ZONE_MAIN].telnet_healthy = True
+
+    await zone.volume_set(52)
+    zone.refresh()
+
+    # 52 is -38.4 dB
+    fakes[ZONE_MAIN].async_set_volume.assert_awaited_once_with(-38.0)
+    assert zone.volume_level == 52

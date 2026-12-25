@@ -85,6 +85,9 @@ class DenonReceiver:
         # the player protocol of each zone: a second zone may play along with the main
         # zone's music, and the receiver has one network stream for all of them
         self.protocols: dict[str, DenonZonePlayer] = {}
+        # the last volume sent to each zone: Music Assistant's level, the dB, and the dB that
+        # level 100 stood for
+        self.volumes_sent: dict[str, tuple[int, float, float]] = {}
         self._listeners: dict[str, list[ZoneListener]] = {}
         self._update_lock = asyncio.Lock()
         self._updates_since_settings = 0
@@ -123,6 +126,16 @@ class DenonReceiver:
         """Return the serial number of the receiver, if it reports one."""
         serial = self.avr.serial_number
         return str(serial) if serial else None
+
+    @property
+    def described(self) -> bool:
+        """
+        Return whether the receiver gave its description (model, serial number).
+
+        A receiver that is still booting may refuse it; the library then goes on with a
+        placeholder instead of the model.
+        """
+        return self.serial_number is not None or self.avr.model_name not in (None, "Unknown")
 
     @property
     def zones(self) -> dict[str, DenonAVR]:
