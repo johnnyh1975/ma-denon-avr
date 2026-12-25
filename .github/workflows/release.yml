@@ -70,6 +70,16 @@ jobs:
         run: |
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
             || { echo "::error::$TAG is not on main"; exit 1; }
+      # an existing tag wins over the commit this run tests: the release would be another one
+      - name: Refuse a tag that sits on another commit
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if TAGGED="$(git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}")" \
+            && [ "$TAGGED" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG already exists on $TAGGED, not on the tested $GITHUB_SHA"
+            exit 1
+          fi
       - name: Require the release notes
         env:
           TAG: ${{ steps.version.outputs.tag }}

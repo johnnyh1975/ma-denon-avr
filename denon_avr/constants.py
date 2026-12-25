@@ -65,10 +65,18 @@ VOLUME_OFFSET_DB: Final = 80.0
 # HTTP poll interval while telnet does not push changes, and with telnet as a safety net
 POLL_INTERVAL: Final = 10
 POLL_INTERVAL_TELNET: Final = 60
+# while the receiver does not answer: each try holds up the polls of the other players
+POLL_INTERVAL_OFFLINE: Final = 30
+# how often a running announcement is checked for its end
+ANNOUNCEMENT_CHECK_INTERVAL: Final = 1
 # the sound settings (tone control, Audyssey) are slow to read: every this many polls only
 SETTINGS_POLL_EVERY: Final = 6
 # how often receivers that could not be reached are tried again
 REDISCOVERY_INTERVAL: Final = 300
+# a receiver that is still booting answers without its description: how often and how soon
+# it is asked again before it is taken as it is
+DESCRIPTION_RETRIES: Final = 3
+DESCRIPTION_RETRY_DELAY: Final = 30
 # how long a discovery waits for the SSDP search before it goes on with the manual addresses
 SSDP_TIMEOUT: Final = 20
 
@@ -82,6 +90,7 @@ NETWORK_INPUTS: Final = frozenset(
         "heos music",
         "media server",
         "net",
+        "net/usb",
         "network",
         "online music",
         "server",
@@ -113,6 +122,7 @@ ZONE_STREAM_INPUTS: Final = (
     "network",
     "media server",
     "server",
+    "net/usb",
 )
 
 # player option keys

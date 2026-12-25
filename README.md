@@ -38,7 +38,9 @@ DLNA renderer (or a Sendspin bridge on AirPlay).
 - **Announcements at a sensible level**: the receiver's volume scale is in decibels, so Music
   Assistant's default (85 % louder) would be far too loud. Each zone player starts with
   announcements 8 steps (some 6 dB) above the music, between 38 (-50 dB) and 81 (-15 dB); change
-  it in the player's announcement settings.
+  it in the player's announcement settings. After an announcement on the receiver's player, the
+  receiver goes back to the TV or the input it was on, and music that Zone 2 or Zone 3 played by
+  itself goes on.
 - **Works next to Home Assistant**: it talks HTTP, which takes any number of clients. Telnet is an
   opt-in setting.
 
@@ -68,7 +70,7 @@ the HEOS player on again in its settings if you use HEOS groups; it stays on the
 Provider settings:
 
 - **Find receivers on the network**: search with SSDP. On by default.
-- **Receivers by IP address**: for receivers that are not found on their own.
+- **Receivers by IP address**: for receivers that are not found on their own. A host name works too.
 - **Additional zones**: which zones besides the main zone get a player. Zone 2 and Zone 3 by
   default; a zone the receiver does not have is left out.
 - **Instant updates over telnet** (advanced): telnet reports changes at once, but many receivers
@@ -77,8 +79,8 @@ Provider settings:
 
 Player settings, under **Receiver**:
 
-- **Input for playback**: the input a zone switches to when Music Assistant starts playback.
-  Automatic is right for most receivers.
+- **Input for playback**: the input a zone switches to when Music Assistant starts playback, unless
+  it is on a network input already. Automatic is right for most receivers.
 - **Take over from the HEOS player**: see above.
 
 Player settings of each zone, under **Zones playing together** (on receivers with more than one
@@ -106,13 +108,12 @@ zone):
   input and does not say which is which. A zone that starts music of its own switches the other
   zones on that input off (or as set above), whoever plays there.
 - An announcement to Zone 2 or Zone 3 while another zone plays music from Music Assistant is
-  refused: it would take the receiver's one network stream. Announce on the receiver's player.
+  refused: it would take the receiver's one network stream. Announce on the receiver's player: the
+  music pauses for it and goes on afterwards.
 - With the playback quality "Lossless, uncompressed", music without a break in Zone 2 or Zone 3 can
-  stop after about two hours: several devices with HEOS end such a stream
+  stop after two to three hours: several devices with HEOS end such a stream
   [after 2 GiB](https://github.com/music-assistant/support/issues/7635). The default is "Lossless,
   compressed"; in version 0.2.0 and older, set it yourself.
-- Switching the receiver to the TV while its player is a member of a group (for example led by an
-  AirPlay speaker) does not end the music yet.
 
 Tested on an AVR-X2600H (with HEOS) and an AVR-X2000 (without HEOS). Questions and problems:
 [issues](https://github.com/johnnyh1975/ma-denon-avr/issues).

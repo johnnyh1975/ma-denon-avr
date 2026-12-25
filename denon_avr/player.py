@@ -42,6 +42,7 @@ from music_assistant_models.player import (
 )
 
 from music_assistant.constants import (
+    ATTR_ANNOUNCEMENT_IN_PROGRESS,
     CONF_ENABLED,
     MAIN_ZONE,
     PlaybackMethod,
@@ -57,6 +58,7 @@ from ._vendor.denonavr.exceptions import AvrCommandError, DenonAvrError
 from .constants import (
     ACTION_TAKE_OVER_OUTPUTS,
     ANNOUNCE_DEFAULTS,
+    ANNOUNCEMENT_CHECK_INTERVAL,
     CONF_ANNOUNCE_DEFAULTS_SET,
     CONF_HEOS_PLAYER_DISABLED,
     CONF_LEAVE_ACTION,
@@ -98,6 +100,7 @@ from .constants import (
     OPT_TREBLE,
     PLAYBACK_INPUT_AUTO,
     POLL_INTERVAL,
+    POLL_INTERVAL_OFFLINE,
     POLL_INTERVAL_TELNET,
     RELEASE_DELAY,
     SLEEP_CHOICES,
@@ -169,9 +172,30 @@ def _choice_key(value: str) -> str:
     )
 
 
+def _own_input_name(avr: DenonAVR, source: str) -> str:
+    """
+    Return the receiver's own name of an input, in lower case.
+
+    The user can rename inputs on the receiver; the library reports the new name and keeps
+    the receiver's own one next to it.
+
+    :param avr: The zone.
+    :param source: The input, as the library reports it.
+    """
+    own_names = getattr(getattr(avr, "input", None), "_input_func_map", None) or {}
+    return str(own_names.get(source, source)).lower()
+
+
+def _is_network_input(avr: DenonAVR, source: str) -> bool:
+    """Return whether an input plays the receiver's network stream, also when renamed."""
+    return source.lower() in NETWORK_INPUTS or _own_input_name(avr, source) in NETWORK_INPUTS
+
+
 def _network_input(avr: DenonAVR) -> str | None:
     """Return a zone's input for the receiver's network stream, by its name, if it has one."""
-    names = {source.lower(): source for source in avr.input_func_list or []}
+    sources = list(avr.input_func_list or [])
+    names = {_own_input_name(avr, source): source for source in sources}
+    names |= {source.lower(): source for source in sources}
     for candidate in ZONE_STREAM_INPUTS:
         if candidate in names:
             return str(names[candidate])
@@ -190,10 +214,10 @@ def _plays_network(avr: DenonAVR, main: DenonAVR | None = None) -> bool:
     """
     if avr.power != "ON":
         return False
-    current = (avr.input_func or "").lower()
-    if current == ZONE_FOLLOWS_MAIN and main is not None and main is not avr:
+    current = avr.input_func or ""
+    if current.lower() == ZONE_FOLLOWS_MAIN and main is not None and main is not avr:
         return _plays_network(main)
-    return current in NETWORK_INPUTS
+    return _is_network_input(avr, current)
 
 
 def _level(value: PlayerOptionValueType) -> int:
@@ -300,6 +324,13 @@ class DenonZonePlayer(PlayerProtocol):
         self._remove_listener: Callable[[], None] = _noop
         self._remove_player_listener: Callable[[], None] = _noop
         self._playback_pending = False
+        # what an announcement interrupted, put back once it is over: the zone and the input
+        # it was on, and the second zones whose own music gave up the network stream
+        self._input_before: tuple[str, str] | None = None
+        self._interrupted_zones: list[str] = []
+        # Music Assistant stopped this second zone for an announcement: its TV or turntable
+        # no longer counts as playing
+        self._quiet_for_announcement = False
         # the URL this zone sent to the renderer; a URL there that is not Music Assistant's
         # is another controller's
         self._stream_url: str | None = None
@@ -380,8 +411,18 @@ class DenonZonePlayer(PlayerProtocol):
 
     @property
     def poll_interval(self) -> int:
-        """Return the poll interval: short without telnet, long with it."""
-        return POLL_INTERVAL_TELNET if self.receiver.telnet_connected else POLL_INTERVAL
+        """
+        Return the poll interval: short without telnet, long with it.
+
+        Telnet does not report what the renderer plays, so a zone that streams polls at the
+        short interval either way. A receiver that does not answer is asked less often: Music
+        Assistant polls its players one after another, and each try waits for the timeout.
+        """
+        if not self.receiver.available:
+            return POLL_INTERVAL_OFFLINE
+        if self.receiver.telnet_connected and not self._streaming:
+            return POLL_INTERVAL_TELNET
+        return POLL_INTERVAL
 
     @property
     def default_output_protocol_domain(self) -> str | None:
@@ -400,8 +441,8 @@ class DenonZonePlayer(PlayerProtocol):
         """
         Stream to a second zone in FLAC unless the user picked another quality.
 
-        Receivers with HEOS end an endless WAV stream after 2 GiB, which is some two hours
-        of music at 44.1 kHz/24 bit (music-assistant/support#7635).
+        Receivers with HEOS end an endless WAV stream after 2 GiB, which is some three hours
+        of music at 44.1 kHz/16 bit and two at 24 bit (music-assistant/support#7635).
         """
         return PlaybackQuality.LOSSLESS_COMPRESSED
 
@@ -618,7 +659,7 @@ class DenonZonePlayer(PlayerProtocol):
                 # the HTTP client was closed under a poll in flight: the provider unloads
                 if not self.receiver.closed:
                     raise
-        if self._streaming:
+        if self._streaming and self.receiver.available:
             await self._read_stream_state()
         if (
             self.zone == ZONE_MAIN
@@ -659,15 +700,27 @@ class DenonZonePlayer(PlayerProtocol):
     @contextlib.asynccontextmanager
     async def prepare_play_media(self) -> AsyncIterator[None]:
         """
-        Mark that the power on that may follow is for playback from Music Assistant.
+        Make way for playback from Music Assistant on the receiver's player.
 
         Playback on the receiver's player takes the one network stream of the receiver, so
-        a second zone that streamed music of its own has ended it.
+        a second zone that streamed music of its own has ended it. A zone that is already on
+        is switched to the input for playback here; one in standby once it is powered on,
+        which is marked as being for playback.
+
+        After an announcement the interrupted music and the input come back.
         """
         if self.zone == ZONE_MAIN:
-            for zone, protocol in self.receiver.protocols.items():
+            announcing = self._announcing()
+            if announcing:
+                self._remember_before_announcement()
+            for zone, protocol in list(self.receiver.protocols.items()):
                 if zone != ZONE_MAIN:
-                    await protocol.give_up_stream(taken_over=True)
+                    await protocol.give_up_stream(taken_over=not announcing)
+            main = self.receiver.zones[ZONE_MAIN]
+            for zone in self._music_zones():
+                avr = self.receiver.zones[zone]
+                if avr.power == "ON" and not _plays_network(avr, main):
+                    await self._select_playback_input(zone)
         self._playback_pending = True
         try:
             yield
@@ -703,9 +756,11 @@ class DenonZonePlayer(PlayerProtocol):
         zone = self._music_zones()[0] if self.zone == ZONE_MAIN else self.zone
         avr = self.receiver.zones[zone]
         volume_db = db_from_level(volume_level, self._volume_max_db())
-        if zone != ZONE_MAIN:
-            # Zone 2 and 3 take whole dB only and ignore a half step without a word
+        if zone != ZONE_MAIN or self.receiver.telnet_connected:
+            # Zone 2 and 3 take whole dB only and ignore a half step without a word; over
+            # telnet the library cuts the half step off
             volume_db = float(round(volume_db))
+        self.receiver.volumes_sent[zone] = (volume_level, volume_db, self._volume_max_db())
         await self._command(f"volume {zone}", avr.async_set_volume(volume_db))
 
     async def volume_mute(self, muted: bool) -> None:
@@ -787,8 +842,11 @@ class DenonZonePlayer(PlayerProtocol):
             device = await self._renderer()
         else:
             # the renderer first: nothing else is stopped or switched off if it does not answer
-            device = await self._renderer()
+            device = await self._answering_renderer()
             await self._stop_receiver_music()
+            for zone, protocol in list(self.receiver.protocols.items()):
+                if zone not in (ZONE_MAIN, self.zone):
+                    await protocol.give_up_stream()
             await self._others_off_network()
         if self.avr.power != "ON":
             await self._command("power on", self.avr.async_power_on())
@@ -841,6 +899,12 @@ class DenonZonePlayer(PlayerProtocol):
             with contextlib.suppress(PlayerCommandFailed):
                 await self._renderer_command("stop", "async_stop")
             self._end_stream()
+        elif self.zone != ZONE_MAIN and self._announcing():
+            # the zone is on an input of its own, which has nothing to stop: say so, or the
+            # announcement waits for a silence that never comes
+            self._quiet_for_announcement = True
+            self._watch_announcement()
+            self.refresh()
 
     # --- lifecycle ---
 
@@ -865,6 +929,12 @@ class DenonZonePlayer(PlayerProtocol):
         A detached zone takes no part in the music of the others; a discovery brings it
         back once it is wanted again.
         """
+        if self._streaming:
+            # nobody could stop the stream any more: this object is the one that knows of it
+            self._streaming = False
+            if self.receiver.available and self.receiver.renderer is not None:
+                with contextlib.suppress(*RENDERER_ERRORS):
+                    await (await self.receiver.renderer.async_get_device()).async_stop()
         self._release_receiver()
         await super().on_detach()
         # the zones still there no longer show this one synced
@@ -878,6 +948,7 @@ class DenonZonePlayer(PlayerProtocol):
         """Call off the delayed work of this zone: it leaves, or the provider unloads."""
         for zone in self.receiver.avr.zones:
             self.mass.cancel_timer(f"{self.protocol_id}_release_{zone}")
+        self.mass.cancel_timer(f"{self.protocol_id}_announcement")
 
     async def on_remove(self) -> None:
         """Stop listening to the receiver when the protocol is removed for good."""
@@ -978,7 +1049,7 @@ class DenonZonePlayer(PlayerProtocol):
         own_inputs = [
             source
             for source in inputs
-            if source.lower() not in NETWORK_INPUTS and source.lower() != ZONE_FOLLOWS_MAIN
+            if not _is_network_input(self.avr, source) and source.lower() != ZONE_FOLLOWS_MAIN
         ]
         entries: list[ConfigEntry] = []
         if self.zone == ZONE_MAIN:
@@ -1102,11 +1173,11 @@ class DenonZonePlayer(PlayerProtocol):
             self._attr_powered = (
                 None if all(p is None for p in powers) else any(p == "ON" for p in powers)
             )
-            self._attr_volume_level = level_from_db(zones[0].volume, self._volume_max_db())
+            self._attr_volume_level = self._shown_level(self._music_zones()[0])
             self._attr_volume_muted = all(bool(zone.muted) for zone in zones)
         else:
             self._attr_powered = None if avr.power is None else avr.power == "ON"
-            self._attr_volume_level = level_from_db(avr.volume, self._volume_max_db())
+            self._attr_volume_level = self._shown_level(self.zone)
             self._attr_volume_muted = avr.muted
         self._attr_source_list = [
             PlayerSource(id=source, name=source, passive=False, is_input=True)
@@ -1115,11 +1186,9 @@ class DenonZonePlayer(PlayerProtocol):
         # a network input is how Music Assistant's own audio arrives: never report it as a
         # foreign source, or MA would read its own AirPlay stream as a takeover
         # the main player shows the input of the zone its music plays in
-        if self.zone == ZONE_MAIN:
-            current = self.receiver.zones[self._music_zones()[0]].input_func
-        else:
-            current = avr.input_func
-        if current and current.lower() not in NETWORK_INPUTS:
+        shown = self.receiver.zones[self._music_zones()[0]] if self.zone == ZONE_MAIN else avr
+        current = shown.input_func
+        if current and not _is_network_input(shown, current):
             self._attr_active_source = current
         else:
             self._attr_active_source = None
@@ -1134,7 +1203,11 @@ class DenonZonePlayer(PlayerProtocol):
             # a second zone on an input of its own (the TV, the turntable) plays that: it
             # is reported playing, so Music Assistant neither powers it off as idle nor
             # takes it for a zone waiting for music
-            external = avr.power == "ON" and not _plays_network(avr, self.receiver.zones[ZONE_MAIN])
+            external = (
+                avr.power == "ON"
+                and not self._quiet_for_announcement
+                and not _plays_network(avr, self.receiver.zones[ZONE_MAIN])
+            )
             self._attr_playback_state = PlaybackState.PLAYING if external else PlaybackState.IDLE
         # a zone switched to another input or off no longer hears the music
         self._released = {
@@ -1147,6 +1220,23 @@ class DenonZonePlayer(PlayerProtocol):
             for zone in self._grouped
             if zone in self.receiver.protocols and self.receiver.protocols[zone].hears_network()
         }
+
+    def _shown_level(self, zone: str) -> int | None:
+        """
+        Return the volume level of a zone, as Music Assistant shows it.
+
+        The receiver's steps are coarser than Music Assistant's levels in places. While the
+        zone is at the volume last sent to it, the level that was asked for is shown: read
+        back from the dB it may be one off, and volume up or down would then never get past it.
+
+        :param zone: The zone.
+        """
+        volume_db = self.receiver.zones[zone].volume
+        max_db = self._volume_max_db()
+        level, sent_db, sent_max_db = self.receiver.volumes_sent.get(zone, (0, None, 0.0))
+        if volume_db is not None and volume_db == sent_db and max_db == sent_max_db:
+            return level
+        return level_from_db(volume_db, max_db)
 
     def _volume_max_db(self) -> float:
         """Return the receiver volume in dB that level 100 stands for, 0..18."""
@@ -1478,6 +1568,23 @@ class DenonZonePlayer(PlayerProtocol):
                 f"{self.display_name}: the receiver's media renderer does not answer: {err}"
             ) from err
 
+    async def _answering_renderer(self) -> DmrDevice:
+        """
+        Return the receiver's media renderer once it answered.
+
+        A renderer found earlier may be gone or have moved: it is asked, and searched for
+        again when it does not answer.
+
+        :raises PlayerCommandFailed: When no media renderer answers.
+        """
+        device = await self._renderer()
+        try:
+            await device.async_update()
+        except RENDERER_ERRORS:
+            self._forget_renderer()
+            device = await self._renderer()
+        return device
+
     async def _renderer_command(self, description: str, method: str) -> None:
         """
         Send a transport command to the receiver's media renderer.
@@ -1544,8 +1651,124 @@ class DenonZonePlayer(PlayerProtocol):
         protocol = self.receiver.protocols.get(zone)
         if zone not in self._released or protocol is None or protocol.has_music():
             return
+        if self._announcing() or protocol._announcing():
+            # taken out for the announcement only: Music Assistant groups the zone again
+            self.mass.call_later(
+                RELEASE_DELAY,
+                self._switch_off_released,
+                zone,
+                task_id=f"{self.protocol_id}_release_{zone}",
+            )
+            return
         await protocol.leave_music()
         self.refresh()
+
+    # --- around an announcement ---
+
+    def _announcing(self) -> bool:
+        """Return whether Music Assistant plays an announcement on this player right now."""
+        return self.player is not None and bool(
+            self.player.extra_data.get(ATTR_ANNOUNCEMENT_IN_PROGRESS)
+        )
+
+    def _remember_before_announcement(self) -> None:
+        """
+        Keep what the announcement on the receiver's player interrupts.
+
+        Music Assistant puts back the volume and the power of the player, and music of its
+        own; it knows nothing of the input, nor of the zone that gives up the network stream.
+        """
+        zone = self._music_zones()[0]
+        avr = self.receiver.zones[zone]
+        if (
+            self._input_before is None
+            and avr.power == "ON"
+            and avr.input_func
+            and not _plays_network(avr, self.receiver.zones[ZONE_MAIN])
+        ):
+            self._input_before = (zone, avr.input_func)
+        self._interrupted_zones += [
+            name
+            for name, protocol in self.receiver.protocols.items()
+            if name != ZONE_MAIN
+            and protocol.has_music()
+            and protocol.playback_state == PlaybackState.PLAYING
+        ]
+        self._watch_announcement()
+
+    def _watch_announcement(self) -> None:
+        """Look again in a moment whether the announcement is over: no event tells."""
+        self.mass.call_later(
+            ANNOUNCEMENT_CHECK_INTERVAL,
+            self._after_announcement,
+            task_id=f"{self.protocol_id}_announcement",
+        )
+
+    async def _after_announcement(self) -> None:
+        """Put back the input and the music of another zone once the announcement is over."""
+        if self._announcing():
+            self._watch_announcement()
+            return
+        input_before, self._input_before = self._input_before, None
+        zones, self._interrupted_zones = self._interrupted_zones, []
+        self._quiet_for_announcement = False
+        if (input_before or zones) and not self.receiver.telnet_connected:
+            # the receiver switched to AirPlay by itself: the last poll may not know it yet
+            with contextlib.suppress(*UNREACHABLE_ERRORS):
+                await self.receiver.async_update(settings=False)
+        self.refresh()
+        if input_before:
+            await self._restore_input(*input_before)
+        for zone in zones:
+            await self._resume_zone(zone)
+
+    async def _restore_input(self, zone: str, source: str) -> None:
+        """
+        Switch a zone back to the input it was on before an announcement.
+
+        Only while it is still on the network and nothing plays there: whoever switched the
+        zone in the meantime, or started music, wins.
+
+        :param zone: The zone the announcement played in.
+        :param source: The input it was on.
+        """
+        avr = self.receiver.zones.get(zone)
+        if (
+            avr is None
+            or not _plays_network(avr, self.receiver.zones[ZONE_MAIN])
+            or self.has_music()
+            or self._foreign_group() is not None
+        ):
+            return
+        try:
+            await self._command(f"select {source} in {zone}", avr.async_set_input_func(source))
+        except PlayerCommandFailed as err:
+            self.logger.warning("%s stays on the network input: %s", zone, err)
+        self.refresh()
+
+    async def _resume_zone(self, zone: str) -> None:
+        """
+        Go on with the music of a second zone that an announcement interrupted.
+
+        Not when the zone was switched off or to another input in the meantime, or when
+        another zone plays music now: the receiver has one network stream.
+
+        :param zone: The zone whose music gave up the stream.
+        """
+        protocol = self.receiver.protocols.get(zone)
+        if (
+            protocol is None
+            or protocol.player is None
+            or not protocol.hears_network()
+            or protocol._other_zone_has_music()
+        ):
+            return
+        queues = self.mass.player_queues
+        try:
+            with system_auth_context():
+                await queues.resume(queues.queue_id_for(protocol.player.player_id))
+        except MusicAssistantError as err:
+            self.logger.warning("The music in %s did not go on: %s", zone, err)
 
     async def _stop_receiver_music(self) -> None:
         """Stop the music of the receiver's player: this zone takes the network stream."""
@@ -1638,17 +1861,21 @@ class DenonZonePlayer(PlayerProtocol):
         return [choice] if choice in self.receiver.zones else [ZONE_MAIN]
 
     async def _music_on(self, zone: str, select_input: bool = True) -> None:
-        """
-        Switch a zone on and, for music, to the network input.
-
-        The main zone takes the input set for playback, or none: AirPlay switches it itself.
-        A second zone takes its network input.
-        """
+        """Switch a zone on and, for music, to the input it plays the music on."""
         avr = self.receiver.zones[zone]
         if zone == ZONE_MAIN or avr.power != "ON":
             await self._command(f"power on {zone}", avr.async_power_on())
-        if not select_input:
-            return
+        if select_input:
+            await self._select_playback_input(zone)
+
+    async def _select_playback_input(self, zone: str) -> None:
+        """
+        Switch a zone to the input the music of the receiver's player arrives on.
+
+        :param zone: The zone. The main zone takes the input set for playback, or none:
+            AirPlay switches it itself. A second zone takes its network input.
+        """
+        avr = self.receiver.zones[zone]
         wanted = self._playback_input() if zone == ZONE_MAIN else _network_input(avr)
         if wanted and avr.input_func != wanted:
             await self._command(f"select {wanted} in {zone}", avr.async_set_input_func(wanted))

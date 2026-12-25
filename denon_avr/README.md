@@ -62,7 +62,8 @@ As there is one stream, the last start wins, and the provider tells Music Assist
 
 - Music on the receiver's player ends the stream of a zone that played its own; that zone's queue
   ends instead of being restarted as a lost stream.
-- Music on a zone's own player stops the receiver's player first.
+- Music on a zone's own player stops the receiver's player, or the music of the other second zone,
+  first.
 
 A second zone that hears the receiver's music (switched to its network input by hand, on the
 receiver or in another app) shows in Music Assistant as **synced** to the receiver's player: the
@@ -94,6 +95,12 @@ the receiver's player nor switches other zones off; while another zone plays mus
 Assistant it is refused, as it would take that zone's stream and Music Assistant restores only the
 announced zone afterwards.
 
+An announcement on the receiver's player does take the stream. Music Assistant puts back the volume,
+the power and the music of that player; the provider puts back the rest once the announcement is
+over (`_after_announcement`): the input the zone was on, if it is still on the network, and the
+music of a second zone, if nobody switched that zone or started other music. A zone that Music
+Assistant takes out of a group for the clip is not switched off meanwhile.
+
 A second zone on "Source" plays what the main zone plays: while that is the network, it shows
 synced to the receiver's player too.
 
@@ -108,14 +115,16 @@ modelled on Yamaha MusicCast:
   the zone shows grouped) or stop playing along as set above.
 - **Sample rate** (Zone 2/3), as for DLNA players: the zones stream to the renderer.
 - **Playback quality** (Zone 2/3) starts at "Lossless, compressed" (FLAC): receivers with HEOS end
-  an endless WAV stream after 2 GiB, some two hours of music at 44.1 kHz/24 bit
+  an endless WAV stream after 2 GiB, some three hours of music at 44.1 kHz/16 bit
   ([support#7635](https://github.com/music-assistant/support/issues/7635)).
 
 Pause in a second zone stops its stream and resumes it where it was (`stops_on_pause`): a paused
 UPnP stream would stall.
 
 Volume: 0..100 in Music Assistant is -80 dB up to the "Volume at 100" of the zone (advanced,
-0 dB by default, up to +18 dB), in steps of 0.5 dB (whole dB in Zone 2/3). A volume above it, set
+0 dB by default, up to +18 dB), in steps of 0.5 dB (whole dB in Zone 2/3, and over telnet). While a
+zone is at the volume last sent to it, the level that was asked for is shown: read back from the
+coarser steps it could be one off, and volume up or down would stick. A volume above it, set
 on the receiver itself, shows as 100. To cap the volume further, use Music Assistant's own
 "Maximum volume" setting of the player; it also clamps changes made on the receiver's knob.
 
@@ -149,7 +158,8 @@ Assistant (or Denon AVR Plus) usually holds. All reads and commands go over the 
 every zone and notifies all zone protocols. Telnet pushes changes at once, but most receivers take
 only one telnet client, which Home Assistant often holds. So telnet is an advanced, opt-in setting;
 without it, or while it is not connected, the receiver's player polls every 10 seconds for all zones, with
-it every 60; a second zone polls only the renderer while it plays music of its own. The slow sound
+it every 60; a second zone polls only the renderer while it plays music of its own, every 10 seconds
+either way. A receiver that does not answer is asked every 30 seconds. The slow sound
 settings (tone control, Audyssey) are read on every sixth poll only, and right after a command
 that changes them; a command reads the zones back, not the settings.
 
@@ -182,19 +192,23 @@ zone of a known receiver that has no protocol and is wanted again, so a zone pla
 again comes back without a reload. The same receiver under two addresses (a host name and its IP)
 keeps the connection that works; a receiver at a new address takes over its protocols once the old
 one no longer answers. A discovery that runs while the provider unloads sets nothing up and does
-not reschedule itself.
+not reschedule itself. A host name in the settings is resolved first, as AirPlay, DLNA and the
+renderer are matched by IP address. A receiver that answers without its description (it is still
+booting) is asked again three times, 30 seconds apart, before it is taken without a serial number:
+the serial number is in the ids of its players.
 
 Stops the provider gives other players of the receiver (the last start wins the stream) run as the
 server, not as the user who pressed play, and a failed stop is logged without breaking the command
 that led to it. On first attach each zone player gets announcement levels for the receiver's dB
-scale (relative +6, 30 to 65); values the user set stay.
+scale (relative +8, 38 to 81); values the user set stay.
 
 ## Power and input for playback
 
 Music Assistant switches the zone on through this protocol before it plays. The receiver selects
 AirPlay or the network input by itself when a stream arrives. For a receiver that does not, the
-zone setting "Input to select when Music Assistant starts playback" names an input: it is selected
-only on a power on for playback (`prepare_play_media`), never on a power on by hand.
+zone setting "Input for playback" names an input: it is selected when playback starts
+(`prepare_play_media`, for a zone that is on; the power on that follows, for one in standby), never
+on a power on by hand. A zone that is on a network input already stays there.
 
 A network input (AirPlay, NET, HEOS Music, ...) is never reported as the active source, so Music
 Assistant does not read its own AirPlay stream as another app taking over. Other inputs (TV,

@@ -13,6 +13,8 @@ from music_assistant.providers.denon_avr.constants import (
     CONF_MANUAL_IPS,
     CONF_SSDP_DISCOVERY,
     CONF_USE_TELNET,
+    DESCRIPTION_RETRIES,
+    DESCRIPTION_RETRY_DELAY,
 )
 from music_assistant.providers.denon_avr.provider import DenonAvrProvider
 from music_assistant.providers.denon_avr.receiver import DenonReceiver
@@ -44,6 +46,7 @@ def _provider(**config: Any) -> tuple[DenonAvrProvider, MagicMock]:
     provider.config = MagicMock()
     provider.config.get_value = lambda key, default=None: values.get(key, default)
     provider._receivers = {}
+    provider._undescribed = {}
     provider._discovery_lock = asyncio.Lock()
     provider._http_client = None
     provider.unloading = False
@@ -268,3 +271,82 @@ async def test_no_connection_is_made_while_the_provider_unloads() -> None:
 
     setup.assert_not_awaited()
     mass.players.register.assert_not_awaited()
+
+
+async def test_a_host_name_is_resolved_before_it_is_used() -> None:
+    """AirPlay, DLNA and the renderer are matched by IP address, never by name."""
+    provider, _ = _provider(
+        **{CONF_SSDP_DISCOVERY: False, CONF_MANUAL_IPS: ["avr.local", "192.168.1.60"]}
+    )
+    resolve = AsyncMock(return_value=[(None, None, 0, "", ("192.168.1.60", 0))])
+    with (
+        patch.object(asyncio.get_running_loop(), "getaddrinfo", resolve),
+        patch.object(provider_module, "get_mac_address", AsyncMock(return_value=None)),
+        patch.object(DenonReceiver, "async_setup", _setup),
+    ):
+        await provider.discover_players()
+
+    resolve.assert_awaited_once()
+    assert list(provider._receivers) == ["192.168.1.60"]
+
+
+async def test_an_unknown_host_name_is_kept() -> None:
+    """A name that does not resolve is tried as it is."""
+    resolve = AsyncMock(side_effect=OSError("unknown host"))
+    with patch.object(asyncio.get_running_loop(), "getaddrinfo", resolve):
+        assert await provider_module.resolve_host("avr.local") == "avr.local"
+
+
+async def test_a_receiver_that_still_boots_is_asked_again() -> None:
+    """Without its description it has no serial number: its players would get other ids."""
+    provider, mass = _provider(**{CONF_SSDP_DISCOVERY: False, CONF_MANUAL_IPS: ["192.168.1.60"]})
+    booting = True
+
+    async def setup(receiver: DenonReceiver) -> None:
+        await _setup(receiver)
+        if booting:
+            receiver.avr.serial_number = None
+            receiver.avr.model_name = "Unknown"
+
+    with (
+        patch.object(
+            provider_module, "get_mac_address", AsyncMock(return_value="00:05:cd:11:22:33")
+        ),
+        patch.object(DenonReceiver, "async_setup", setup),
+    ):
+        await provider.discover_players()
+        mass.players.register.assert_not_awaited()
+        assert mass.call_later.call_args.args == (
+            DESCRIPTION_RETRY_DELAY,
+            provider.discover_players,
+        )
+
+        booting = False
+        await provider.discover_players()
+
+    protocol = mass.players.register.await_args.args[0]
+    assert protocol.protocol_id == "denon_avr_abc123456_main"
+
+
+async def test_a_receiver_without_a_description_is_taken_in_the_end() -> None:
+    """A receiver that never gives one still works, with its MAC address as its id."""
+    provider, mass = _provider(**{CONF_SSDP_DISCOVERY: False, CONF_MANUAL_IPS: ["192.168.1.60"]})
+
+    async def setup(receiver: DenonReceiver) -> None:
+        await _setup(receiver)
+        receiver.avr.serial_number = None
+        receiver.avr.model_name = "Unknown"
+
+    with (
+        patch.object(
+            provider_module, "get_mac_address", AsyncMock(return_value="00:05:cd:11:22:33")
+        ),
+        patch.object(DenonReceiver, "async_setup", setup),
+    ):
+        for _ in range(DESCRIPTION_RETRIES):
+            await provider.discover_players()
+        mass.players.register.assert_not_awaited()
+        await provider.discover_players()
+
+    protocol = mass.players.register.await_args.args[0]
+    assert protocol.protocol_id == "denon_avr_0005cd112233_main"
