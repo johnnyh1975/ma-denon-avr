@@ -107,6 +107,9 @@ modelled on Yamaha MusicCast:
 - **When the receiver's player starts other music** (Zone 2/3, advanced): play along (default,
   the zone shows grouped) or stop playing along as set above.
 - **Sample rate** (Zone 2/3), as for DLNA players: the zones stream to the renderer.
+- **Playback quality** (Zone 2/3) starts at "Lossless, compressed" (FLAC): receivers with HEOS end
+  an endless WAV stream after 2 GiB, some two hours of music at 44.1 kHz/24 bit
+  ([support#7635](https://github.com/music-assistant/support/issues/7635)).
 
 Pause in a second zone stops its stream and resumes it where it was (`stops_on_pause`): a paused
 UPnP stream would stall.
