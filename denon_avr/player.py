@@ -45,6 +45,7 @@ from music_assistant.constants import (
     CONF_ENABLED,
     MAIN_ZONE,
     PlaybackMethod,
+    PlaybackQuality,
     create_sample_rates_config_entry,
 )
 from music_assistant.controllers.webserver.helpers.auth_middleware import system_auth_context
@@ -393,6 +394,16 @@ class DenonZonePlayer(PlayerProtocol):
         if self.zone == ZONE_MAIN:
             return super().playback_methods
         return {PlaybackMethod.CONTINUOUS}
+
+    @property
+    def default_playback_quality(self) -> PlaybackQuality:
+        """
+        Stream to a second zone in FLAC unless the user picked another quality.
+
+        Receivers with HEOS end an endless WAV stream after 2 GiB, which is some two hours
+        of music at 44.1 kHz/24 bit (music-assistant/support#7635).
+        """
+        return PlaybackQuality.LOSSLESS_COMPRESSED
 
     @property
     def group_members(self) -> list[str]:

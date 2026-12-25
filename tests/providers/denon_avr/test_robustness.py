@@ -249,6 +249,20 @@ async def test_another_app_on_the_renderer_ends_the_zones_music(scenario: Scenar
     assert fakes[ZONE_2].power == "ON"
 
 
+async def test_zone_2_streams_in_flac_by_default(scenario: Scenario) -> None:
+    """Zone 2 gets one endless stream, which receivers with HEOS end after 2 GiB of WAV."""
+    main, extra, _fakes = await _receiver_with_zones(scenario, ZONE_2)
+    renderer = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=renderer))
+    )
+
+    await scenario.play(_player(extra[ZONE_2]).player_id)
+
+    url = renderer.async_set_transport_uri.await_args.args[0]
+    assert url.split("?")[0].endswith(".flac")
+
+
 async def test_a_renderer_that_does_not_answer_changes_nothing(scenario: Scenario) -> None:
     """Without a renderer, Zone 2 fails before the receiver's player is stopped."""
     main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
