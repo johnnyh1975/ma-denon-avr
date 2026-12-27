@@ -44,6 +44,8 @@ CONF_VOLUME_MAX_DB: Final = "volume_max_db"
 VOLUME_MAX_DB_DEFAULT: Final = 0
 VOLUME_MAX_DB_LIMIT: Final = 18
 HEOS_DOMAIN: Final = "heos"
+# the input that only receivers with HEOS list, in lower case
+HEOS_INPUT: Final = "heos music"
 DLNA_DOMAIN: Final = "dlna"
 # where the receiver's one network stream plays: the main zone or one of the others
 CONF_MUSIC_ZONE: Final = "music_zone"

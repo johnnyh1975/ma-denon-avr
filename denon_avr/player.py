@@ -52,6 +52,7 @@ from music_assistant.constants import (
 from music_assistant.controllers.webserver.helpers.auth_middleware import system_auth_context
 from music_assistant.helpers.upnp import create_didl_metadata
 from music_assistant.helpers.util import is_valid_mac_address, normalize_mac_for_matching
+from music_assistant.models import player_protocol
 from music_assistant.models.player_protocol import PlayerProtocol
 
 from ._vendor.denonavr.exceptions import AvrCommandError, DenonAvrError
@@ -71,6 +72,7 @@ from .constants import (
     CONF_VOLUME_MAX_DB,
     DLNA_DOMAIN,
     HEOS_DOMAIN,
+    HEOS_INPUT,
     LEAVE_INPUT,
     LEAVE_KEEP,
     LEAVE_OFF,
@@ -138,6 +140,9 @@ HDMI_OUTPUT_CHOICES = ("Auto", "HDMI1", "HDMI2")
 SPEAKER_PRESET_CHOICES = ("1", "2")
 # LFE and Bass Sync: the receiver takes -10..0 dB
 LEVEL_MIN = -10
+
+# how a player wants its audio delivered; servers up to 2.12.0b2 do not know it
+PLAYBACK_QUIRK: Any = getattr(player_protocol, "PlaybackQuirk", None)
 
 # bass and treble: the library counts 0..12, the receiver shows -6..+6 dB
 TONE_OFFSET = 6
@@ -445,6 +450,19 @@ class DenonZonePlayer(PlayerProtocol):
         of music at 44.1 kHz/16 bit and two at 24 bit (music-assistant/support#7635).
         """
         return PlaybackQuality.LOSSLESS_COMPRESSED
+
+    @property
+    def default_playback_quirks(self) -> set[Any]:
+        """
+        Ask for a WAV header that receivers with HEOS do not stop at, in a second zone.
+
+        They end a WAV stream near 2 GiB when its header declares the largest size, and play
+        on when it declares none (music-assistant/server#9367). For who picked WAV: FLAC is
+        the default. Whether receivers without HEOS take such a header is not known.
+        """
+        if PLAYBACK_QUIRK is None or self.zone == ZONE_MAIN or not self._has_heos():
+            return set()
+        return {PLAYBACK_QUIRK.REQUIRES_ZERO_WAV_DATA_SIZE}
 
     @property
     def group_members(self) -> list[str]:
@@ -1105,6 +1123,14 @@ class DenonZonePlayer(PlayerProtocol):
                 create_sample_rates_config_entry(max_sample_rate=192000, max_bit_depth=24),
             ]
         return entries
+
+    def _has_heos(self) -> bool:
+        """Return whether the receiver has HEOS: it lists the input for it."""
+        return any(
+            _own_input_name(avr, source) == HEOS_INPUT or source.lower() == HEOS_INPUT
+            for avr in self.receiver.zones.values()
+            for source in avr.input_func_list or []
+        )
 
     def _switches_zones(self) -> bool:
         """

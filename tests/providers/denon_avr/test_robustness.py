@@ -24,6 +24,7 @@ from music_assistant.constants import (
     CONF_ANNOUNCE_VOLUME,
     CONF_ANNOUNCE_VOLUME_STRATEGY,
 )
+from music_assistant.providers.denon_avr import player as player_module
 from music_assistant.providers.denon_avr import provider as provider_module
 from music_assistant.providers.denon_avr.constants import (
     CONF_LEAVE_ACTION,
@@ -266,6 +267,24 @@ async def test_zone_2_streams_in_flac_by_default(scenario: Scenario) -> None:
 
     url = renderer.async_set_transport_uri.await_args.args[0]
     assert url.split("?")[0].endswith(".flac")
+
+
+async def test_a_zone_with_heos_asks_for_a_wav_header_it_does_not_stop_at(
+    scenario: Scenario,
+) -> None:
+    """Only a second zone of a receiver with HEOS, and only on a server that knows the quirk."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    zone = extra[ZONE_2]
+    quirk = SimpleNamespace(REQUIRES_ZERO_WAV_DATA_SIZE="zero")
+
+    with patch.object(player_module, "PLAYBACK_QUIRK", quirk):
+        assert zone.default_playback_quirks == {"zero"}
+        assert main.default_playback_quirks == set()
+        for fake in fakes.values():
+            fake.input_func_list = ["Phono", "NET"]
+        assert zone.default_playback_quirks == set()
+    with patch.object(player_module, "PLAYBACK_QUIRK", None):
+        assert zone.default_playback_quirks == set()
 
 
 async def test_a_renderer_that_does_not_answer_changes_nothing(scenario: Scenario) -> None:

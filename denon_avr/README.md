@@ -116,7 +116,9 @@ modelled on Yamaha MusicCast:
 - **Sample rate** (Zone 2/3), as for DLNA players: the zones stream to the renderer.
 - **Playback quality** (Zone 2/3) starts at "Lossless, compressed" (FLAC): receivers with HEOS end
   an endless WAV stream after 2 GiB, some three hours of music at 44.1 kHz/16 bit
-  ([support#7635](https://github.com/music-assistant/support/issues/7635)).
+  ([support#7635](https://github.com/music-assistant/support/issues/7635)). For who picks WAV, the
+  zones of a receiver with HEOS ask for a header they do not stop at (`default_playback_quirks`), on
+  servers that know it (after 2.12.0b2).
 
 Pause in a second zone stops its stream and resumes it where it was (`stops_on_pause`): a paused
 UPnP stream would stall.
