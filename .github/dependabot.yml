@@ -10,3 +10,8 @@ updates:
     # a new version waits a week: a compromised release is usually found and pulled by then
     cooldown:
       default-days: 7
+    # the steps of one workflow must use the same version of codeql-action: one pull request
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action/*"
