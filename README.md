@@ -110,10 +110,10 @@ zone):
 - An announcement to Zone 2 or Zone 3 while another zone plays music from Music Assistant is
   refused: it would take the receiver's one network stream. Announce on the receiver's player: the
   music pauses for it and goes on afterwards.
-- With the playback quality "Lossless, uncompressed", music without a break in Zone 2 or Zone 3 can
-  stop after two to three hours: several devices with HEOS end such a stream
-  [after 2 GiB](https://github.com/music-assistant/support/issues/7635). The default is "Lossless,
-  compressed"; in version 0.2.0 and older, set it yourself.
+- On Music Assistant 2.11.2, 2.12.0b2 and older, music without a break in Zone 2 or Zone 3 can stop
+  after two to three hours with the playback quality "Lossless, uncompressed": several devices with
+  HEOS end such a stream [after 2 GiB](https://github.com/music-assistant/support/issues/7635). The
+  default is "Lossless, compressed"; in version 0.2.0 and older, set it yourself.
 
 Tested on an AVR-X2600H (with HEOS) and an AVR-X2000 (without HEOS). Questions and problems:
 [issues](https://github.com/johnnyh1975/ma-denon-avr/issues).
