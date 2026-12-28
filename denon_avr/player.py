@@ -10,9 +10,10 @@ the receiver's MAC address; see README.md of this provider.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any, cast
 
 from async_upnp_client.profiles.dlna import TransportState
@@ -76,6 +77,8 @@ from .constants import (
     LEAVE_INPUT,
     LEAVE_KEEP,
     LEAVE_OFF,
+    MAIN_ZONE_CHECK_DELAY,
+    MAIN_ZONE_CHECKS,
     NETWORK_INPUTS,
     OPT_BASS,
     OPT_BASS_SYNC,
@@ -105,6 +108,8 @@ from .constants import (
     POLL_INTERVAL_OFFLINE,
     POLL_INTERVAL_TELNET,
     RELEASE_DELAY,
+    RENDERER_WAKE_DELAY,
+    RENDERER_WAKE_TIME,
     SLEEP_CHOICES,
     TAKEN_OVER_LEAVE,
     TAKEN_OVER_LISTEN,
@@ -755,6 +760,7 @@ class DenonZonePlayer(PlayerProtocol):
         playback from Music Assistant also to the network input. Off switches off only
         those that still play the network, so music never ends a film in another zone.
         """
+        self._keep_main_zone()
         if self.zone != ZONE_MAIN:
             await self._command(
                 "power on" if powered else "power off",
@@ -791,6 +797,7 @@ class DenonZonePlayer(PlayerProtocol):
 
     async def select_source(self, source: str) -> None:
         """Switch the zone to an input."""
+        self._keep_main_zone()
         await self._command(f"select {source}", self.avr.async_set_input_func(source))
 
     async def select_sound_mode(self, sound_mode: str) -> None:
@@ -851,6 +858,8 @@ class DenonZonePlayer(PlayerProtocol):
         """
         if self.zone == ZONE_MAIN:
             raise PlayerCommandFailed(f"{self.display_name} plays over AirPlay or DLNA")
+        main = self.receiver.zones[ZONE_MAIN]
+        main_was_on = main.power == "ON"
         if media.media_type == MediaType.ANNOUNCEMENT:
             # an announcement must not end the music of another zone: Music Assistant
             # restores only this zone afterwards, and the receiver has one network stream
@@ -859,15 +868,19 @@ class DenonZonePlayer(PlayerProtocol):
                     f"{self.display_name}: the receiver's network stream plays music in "
                     "another zone; announce on the receiver's player instead"
                 )
-            device = await self._renderer()
+            device = await self._awake_renderer(self._renderer)
         else:
             # the renderer first: nothing else is stopped or switched off if it does not answer
-            device = await self._answering_renderer()
+            device = await self._awake_renderer(self._answering_renderer)
             await self._stop_receiver_music()
             for zone, protocol in list(self.receiver.protocols.items()):
                 if zone not in (ZONE_MAIN, self.zone):
                     await protocol.give_up_stream()
             await self._others_off_network()
+        # what the main zone does without this music: off, on an input, or on the network
+        main_was_on = main_was_on and main.power == "ON"
+        main_input = main.input_func
+        main_heard = main_was_on and _plays_network(main)
         if self.avr.power != "ON":
             await self._command("power on", self.avr.async_power_on())
         stream_input = self._zone_stream_input()
@@ -898,6 +911,8 @@ class DenonZonePlayer(PlayerProtocol):
         self._attr_elapsed_time = 0
         self._attr_elapsed_time_last_updated = time.time()
         self.update_state()
+        if self.receiver.before_avr_x and not main_heard:
+            self._look_after_main_zone(main_was_on, main_input)
 
     async def play(self) -> None:
         """Resume the stream of a second zone; the main zone plays over its audio protocol."""
@@ -969,6 +984,7 @@ class DenonZonePlayer(PlayerProtocol):
         for zone in self.receiver.avr.zones:
             self.mass.cancel_timer(f"{self.protocol_id}_release_{zone}")
         self.mass.cancel_timer(f"{self.protocol_id}_announcement")
+        self.mass.cancel_timer(f"{self.protocol_id}_main_zone")
 
     async def on_remove(self) -> None:
         """Stop listening to the receiver when the protocol is removed for good."""
@@ -981,6 +997,7 @@ class DenonZonePlayer(PlayerProtocol):
 
     async def join_network(self) -> None:
         """Switch this zone on and to its network input, to hear the music of another zone."""
+        self._keep_main_zone()
         if self.avr.power != "ON":
             await self._command("power on", self.avr.async_power_on())
         if not _plays_network(self.avr, self.receiver.zones[ZONE_MAIN]):
@@ -1623,6 +1640,95 @@ class DenonZonePlayer(PlayerProtocol):
             self._forget_renderer()
             device = await self._renderer()
         return device
+
+    async def _awake_renderer(self, find: Callable[[], Awaitable[DmrDevice]]) -> DmrDevice:
+        """
+        Return the receiver's media renderer, and wake the receiver for it if need be.
+
+        Older receivers run their renderer only while a zone is on, and it takes a while to
+        start. Music Assistant switches the zone on just before it plays; a zone that is
+        still off is switched on here, and off again if the renderer does not come up.
+
+        :param find: Finds the renderer (_renderer, _answering_renderer).
+        :raises PlayerCommandFailed: When no media renderer answers.
+        """
+        waking = self.receiver.waking
+        try:
+            return await find()
+        except PlayerCommandFailed:
+            if not waking:
+                raise
+        self.logger.debug("%s: waiting for the media renderer to start", self.display_name)
+        if switch_on := self.avr.power != "ON":
+            await self._command("power on", self.avr.async_power_on())
+        give_up = time.monotonic() + RENDERER_WAKE_TIME
+        while time.monotonic() < give_up:
+            await asyncio.sleep(RENDERER_WAKE_DELAY)
+            with contextlib.suppress(PlayerCommandFailed):
+                return await self._answering_renderer()
+        if switch_on:
+            with contextlib.suppress(PlayerCommandFailed):
+                await self._command("power off", self.avr.async_power_off())
+        raise PlayerCommandFailed(
+            f"{self.display_name}: the receiver's media renderer does not answer"
+        )
+
+    def _look_after_main_zone(self, was_on: bool, source: str | None, checks: int = 1) -> None:
+        """
+        Look soon whether the receiver took its main zone along into the music of this zone.
+
+        :param was_on: Whether the main zone was on before the music.
+        :param source: The input of the main zone before the music.
+        :param checks: Which look this is, up to MAIN_ZONE_CHECKS.
+        """
+        self.mass.call_later(
+            MAIN_ZONE_CHECK_DELAY,
+            self._send_main_zone_back,
+            was_on,
+            source,
+            checks,
+            task_id=f"{self.protocol_id}_main_zone",
+        )
+
+    def _keep_main_zone(self) -> None:
+        """Leave the main zone as it is from now on: the user has just switched it."""
+        if self.zone == ZONE_MAIN:
+            for protocol in self.receiver.protocols.values():
+                self.mass.cancel_timer(f"{protocol.protocol_id}_main_zone")
+
+    async def _send_main_zone_back(self, was_on: bool, source: str | None, checks: int) -> None:
+        """
+        Put the main zone back when the receiver took it along into the music of this zone.
+
+        Receivers from before the AVR-X series (AVR-1912) switch the main zone on, to the
+        network input, when their renderer starts. A main zone in the group of this zone, or
+        with music of its own, stays; so does every zone when the provider is set to switch none.
+
+        :param was_on: Whether the main zone was on before the music.
+        :param source: The input of the main zone before the music.
+        :param checks: Which look this is, up to MAIN_ZONE_CHECKS.
+        """
+        main = self.receiver.zones[ZONE_MAIN]
+        protocol = self.receiver.protocols.get(ZONE_MAIN)
+        if not self._streaming or not self._switches_zones():
+            return
+        if not self.receiver.telnet_connected:
+            with contextlib.suppress(*UNREACHABLE_ERRORS):
+                await self.receiver.async_update(settings=False)
+        if ZONE_MAIN in self._grouped or (protocol is not None and protocol.has_music()):
+            return
+        if not _plays_network(main):
+            if checks < MAIN_ZONE_CHECKS:
+                self._look_after_main_zone(was_on, source, checks + 1)
+            return
+        self.logger.info("The main zone came on with the music of %s: put back", self.display_name)
+        try:
+            if not was_on:
+                await self._command("power off Main", main.async_power_off())
+            elif source and source in (main.input_func_list or []):
+                await self._command(f"select {source} in Main", main.async_set_input_func(source))
+        except PlayerCommandFailed as err:
+            self.logger.warning("%s", err)
 
     async def _renderer_command(self, description: str, method: str) -> None:
         """

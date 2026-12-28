@@ -26,6 +26,7 @@ from .constants import (
     DESCRIPTION_RETRY_DELAY,
     DOMAIN,
     EXTRA_ZONES,
+    REDISCOVERY_FIRST_DELAYS,
     REDISCOVERY_INTERVAL,
     SSDP_TIMEOUT,
     ZONE_2,
@@ -78,12 +79,14 @@ class DenonAvrProvider(PlayerProvider):
     _discovery_lock: asyncio.Lock
     _http_client: httpx.AsyncClient | None
     _undescribed: dict[str, int]
+    _rediscoveries: int
 
     async def handle_async_init(self) -> None:
         """Set up the provider's own state and the HTTP client all receivers share."""
         self._receivers = {}
         # how often a receiver answered without its description, by address
         self._undescribed = {}
+        self._rediscoveries = 0
         self._discovery_lock = asyncio.Lock()
         # making a client loads the SSL certificates: not in the event loop
         self._http_client = await asyncio.to_thread(httpx.AsyncClient)
@@ -123,10 +126,8 @@ class DenonAvrProvider(PlayerProvider):
         )
 
     async def loaded_in_mass(self) -> None:
-        """Look for receivers now and again every few minutes."""
-        self.mass.call_later(
-            REDISCOVERY_INTERVAL, self._rediscover, task_id=f"{self.instance_id}_rediscover"
-        )
+        """Look for receivers now and again every few minutes, sooner at first."""
+        self._schedule_rediscovery()
 
     async def unload(self, is_removed: bool = False) -> None:
         """Close the connections to the receivers."""
@@ -190,11 +191,17 @@ class DenonAvrProvider(PlayerProvider):
             await self.discover_players()
         finally:
             if not self.unloading:
-                self.mass.call_later(
-                    REDISCOVERY_INTERVAL,
-                    self._rediscover,
-                    task_id=f"{self.instance_id}_rediscover",
-                )
+                self._schedule_rediscovery()
+
+    def _schedule_rediscovery(self) -> None:
+        """Schedule the next look for receivers."""
+        delay = (
+            REDISCOVERY_FIRST_DELAYS[self._rediscoveries]
+            if self._rediscoveries < len(REDISCOVERY_FIRST_DELAYS)
+            else REDISCOVERY_INTERVAL
+        )
+        self._rediscoveries += 1
+        self.mass.call_later(delay, self._rediscover, task_id=f"{self.instance_id}_rediscover")
 
     async def _replace_receiver(self, protocol: DenonZonePlayer, receiver: DenonReceiver) -> None:
         """
