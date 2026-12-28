@@ -141,7 +141,8 @@ SPEAKER_PRESET_CHOICES = ("1", "2")
 # LFE and Bass Sync: the receiver takes -10..0 dB
 LEVEL_MIN = -10
 
-# how a player wants its audio delivered; servers up to 2.12.0b2 do not know it
+# how a player wants its audio delivered; 2.11.3 has a property for each trait instead, and
+# older servers know neither
 PLAYBACK_QUIRK: Any = getattr(player_protocol, "PlaybackQuirk", None)
 
 # bass and treble: the library counts 0..12, the receiver shows -6..+6 dB
@@ -453,16 +454,17 @@ class DenonZonePlayer(PlayerProtocol):
 
     @property
     def default_playback_quirks(self) -> set[Any]:
-        """
-        Ask for a WAV header that receivers with HEOS do not stop at, in a second zone.
-
-        They end a WAV stream near 2 GiB when its header declares the largest size, and play
-        on when it declares none (music-assistant/server#9367). For who picked WAV: FLAC is
-        the default. Whether receivers without HEOS take such a header is not known.
-        """
-        if PLAYBACK_QUIRK is None or self.zone == ZONE_MAIN or not self._has_heos():
+        """Return how the zone wants its audio delivered, see _stops_at_wav_size."""
+        if PLAYBACK_QUIRK is None or not self._stops_at_wav_size():
             return set()
         return {PLAYBACK_QUIRK.REQUIRES_ZERO_WAV_DATA_SIZE}
+
+    if PLAYBACK_QUIRK is None:
+        # only where it is read: a server with quirks warns about a class that has it
+        @property
+        def requires_zero_wav_data_size(self) -> bool:
+            """Return whether the zone needs a WAV header without a size (server 2.11.3)."""
+            return self._stops_at_wav_size()
 
     @property
     def group_members(self) -> list[str]:
@@ -1123,6 +1125,17 @@ class DenonZonePlayer(PlayerProtocol):
                 create_sample_rates_config_entry(max_sample_rate=192000, max_bit_depth=24),
             ]
         return entries
+
+    def _stops_at_wav_size(self) -> bool:
+        """
+        Return whether the zone stops at the size a WAV header declares: Zone 2/3 with HEOS.
+
+        Receivers with HEOS end a WAV stream near 2 GiB when its header declares the largest
+        size, and play on when it declares none (music-assistant/server#9367). For who
+        picked WAV: FLAC is the default. Whether receivers without HEOS take such a header
+        is not known.
+        """
+        return self.zone != ZONE_MAIN and self._has_heos()
 
     def _has_heos(self) -> bool:
         """Return whether the receiver has HEOS: it lists the input for it."""

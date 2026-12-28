@@ -287,6 +287,24 @@ async def test_a_zone_with_heos_asks_for_a_wav_header_it_does_not_stop_at(
         assert zone.default_playback_quirks == set()
 
 
+@pytest.mark.skipif(player_module.PLAYBACK_QUIRK is not None, reason="the server reads quirks")
+async def test_server_2_11_3_reads_the_wav_header_from_a_property(scenario: Scenario) -> None:
+    """Music Assistant 2.11.3 got the fix before the quirks: it asks for a property."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+
+    assert extra[ZONE_2].requires_zero_wav_data_size
+    assert not main.requires_zero_wav_data_size
+    for fake in fakes.values():
+        fake.input_func_list = ["Phono", "NET"]
+    assert not extra[ZONE_2].requires_zero_wav_data_size
+
+
+@pytest.mark.skipif(player_module.PLAYBACK_QUIRK is None, reason="the server knows no quirks")
+def test_a_server_with_quirks_sees_no_deprecated_property() -> None:
+    """A server that reads quirks warns about a class that still has the property."""
+    assert "requires_zero_wav_data_size" not in vars(player_module.DenonZonePlayer)
+
+
 async def test_a_renderer_that_does_not_answer_changes_nothing(scenario: Scenario) -> None:
     """Without a renderer, Zone 2 fails before the receiver's player is stopped."""
     main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
