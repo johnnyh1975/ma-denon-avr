@@ -1,0 +1,305 @@
+"""
+Tests for receivers from before the AVR-X series, after a report from an AVR-1912 (2011).
+
+They name their network input NET/USB, answer with empty lines, run the media renderer only
+while a zone is on, and take the main zone along when the renderer starts.
+"""
+
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+from async_upnp_client.exceptions import UpnpConnectionTimeoutError
+from async_upnp_client.profiles.dlna import TransportState
+from music_assistant_models.enums import PlaybackState
+from music_assistant_models.errors import PlayerCommandFailed
+
+from music_assistant.providers.denon_avr.constants import (
+    CONF_SWITCH_ZONES,
+    REDISCOVERY_INTERVAL,
+    ZONE_2,
+    ZONE_MAIN,
+)
+from music_assistant.providers.denon_avr.receiver import DenonReceiver
+
+from .test_player import _fake_renderer, _player, _receiver_with_zones
+from .test_provider import _provider
+
+if TYPE_CHECKING:
+    from music_assistant.providers.denon_avr.player import DenonZonePlayer
+    from tests.scenarios.harness import Scenario
+
+HOST = "192.168.1.60"
+INPUTS = ["SOURCE", "TUNER", "NET/USB", "DVD", "BD"]
+
+
+def _status(zone: str, power: str, source: str, volume: str) -> str:
+    """Return the status page of a zone of an AVR-1912."""
+    inputs = "".join(f"<value>{name}</value>" for name in INPUTS)
+    return (
+        f"<item><Zone><value>{zone}</value></Zone><Power><value>{power}</value></Power>"
+        f"<ZonePower><value>{power}</value></ZonePower><InputFuncList>{inputs}</InputFuncList>"
+        f"<RenameSource>{inputs}</RenameSource>"
+        f"<InputFuncSelect><value>{source}</value></InputFuncSelect>"
+        f"<MasterVolume><value>{volume}</value></MasterVolume><Mute><value>off</value></Mute>"
+        "</item>"
+    )
+
+
+def _avr_1912(lines: str) -> httpx.MockTransport:
+    """
+    Return an AVR-1912 on the network, with both zones on NET/USB.
+
+    :param lines: The lines of the display on the network input, as XML.
+    """
+    pages = {
+        "formMainZone_MainZoneXml.xml": _status("MAIN ZONE", "ON", "NET/USB", "-40.0"),
+        "formMainZone_MainZoneXmlStatus.xml": _status("MAIN ZONE", "ON", "NET/USB", "-40.0"),
+        "formZone2_Zone2XmlStatus.xml": _status("ZONE2", "ON", "NET/USB", "-50.0"),
+        "formNetAudio_StatusXml.xml": f"<item><szLine>{lines}</szLine></item>",
+    }
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        page = pages.get(request.url.path.rsplit("/", 1)[-1])
+        if request.method != "GET" or page is None:
+            return httpx.Response(404)
+        return httpx.Response(200, text=page)
+
+    return httpx.MockTransport(answer)
+
+
+@pytest.mark.parametrize("lines", ["<value></value>" * 9, "", "<value>Now Playing</value>" * 9])
+async def test_an_empty_display_does_not_stop_the_update(lines: str) -> None:
+    """The network input shows nothing: power, input and volume of both zones are still read."""
+    async with httpx.AsyncClient(transport=_avr_1912(lines)) as client:
+        receiver = DenonReceiver(
+            HOST, logging.getLogger("test_denon_avr"), extra_zones=[ZONE_2], http_client=client
+        )
+        await receiver.async_setup()
+        await receiver.async_update(settings=False)
+
+    assert receiver.available
+    assert receiver.before_avr_x
+    assert set(receiver.zones) == {ZONE_MAIN, ZONE_2}
+    assert [zone.volume for zone in receiver.zones.values()] == [-40.0, -50.0]
+    assert {zone.input_func for zone in receiver.zones.values()} == {"NET/USB"}
+
+
+async def test_an_answer_the_library_stumbles_over_fails_no_command(scenario: Scenario) -> None:
+    """A read that ends in an error of the library is an incomplete read, not a failed command."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    fakes[ZONE_MAIN].async_update.side_effect = AttributeError("'NoneType' object")
+    fakes[ZONE_2].async_update.reset_mock()
+
+    await extra[ZONE_2].power(True)
+    await main.poll()
+
+    assert main.receiver.available
+    assert fakes[ZONE_2].async_update.await_count == 2
+
+
+async def _older_receiver(
+    scenario: Scenario,
+) -> tuple[DenonZonePlayer, DenonZonePlayer, dict[str, SimpleNamespace], SimpleNamespace]:
+    """Attach both zones of a receiver with NET/USB, off, and its media renderer."""
+    main, extra, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    for fake in fakes.values():
+        fake.input_func_list = list(INPUTS)
+        fake.input_func = "BD"
+        fake.power = "STANDBY"
+        fake.receiver_type = "avr"
+    await main.receiver.async_update(settings=False)
+    device = _fake_renderer()
+    main.receiver.renderer = cast(
+        "Any", SimpleNamespace(async_get_device=AsyncMock(return_value=device), forget=MagicMock())
+    )
+    return main, extra[ZONE_2], fakes, device
+
+
+def _takes_the_main_zone_along(device: SimpleNamespace, main: SimpleNamespace) -> None:
+    """Let the renderer switch the main zone on, to the network input, once it plays."""
+
+    async def play() -> None:
+        device.transport_state = TransportState.PLAYING
+        main.power = "ON"
+        main.input_func = "NET/USB"
+
+    device.async_play.side_effect = play
+
+
+async def test_net_usb_is_the_network_input(scenario: Scenario) -> None:
+    """Zone 2 finds the input by itself, and its music goes on after the next polls."""
+    _, zone2, fakes, device = await _older_receiver(scenario)
+    zone2_id = _player(zone2).player_id
+
+    await scenario.play(zone2_id)
+    device.transport_state = TransportState.PLAYING
+    device.current_track_uri = zone2._stream_url
+    await scenario.advance(40)
+    await scenario.idle()
+
+    assert fakes[ZONE_2].input_func == "NET/USB"
+    assert _player(zone2).playback_state == PlaybackState.PLAYING
+    assert device.async_play.await_count == 1
+
+
+async def test_a_sleeping_receiver_is_woken_for_its_renderer(scenario: Scenario) -> None:
+    """Every zone is off: the renderer answers some seconds after Zone 2 came on, and plays."""
+    main, zone2, fakes, device = await _older_receiver(scenario)
+    asked: list[bool] = []
+
+    async def update() -> None:
+        asked.append(fakes[ZONE_2].power == "ON")
+        if asked.count(True) < 3:
+            raise UpnpConnectionTimeoutError("no answer")
+
+    device.async_update.side_effect = update
+    renderer = cast("Any", main.receiver.renderer)
+
+    async def get_device(_urls: Any = ()) -> SimpleNamespace:
+        await update()
+        return device
+
+    renderer.async_get_device.side_effect = get_device
+
+    task = await scenario.command(zone2.play_media(MagicMock()))
+    await scenario.advance(20)
+    await task
+
+    device.async_play.assert_awaited_once()
+    assert fakes[ZONE_2].power == "ON"
+    assert fakes[ZONE_MAIN].power == "STANDBY"
+
+
+async def test_a_renderer_that_stays_silent_leaves_the_zone_off(scenario: Scenario) -> None:
+    """The renderer does not come up: playback fails, and Zone 2 is off as before."""
+    main, zone2, fakes, _device = await _older_receiver(scenario)
+    renderer = cast("Any", main.receiver.renderer)
+    renderer.async_get_device.side_effect = UpnpConnectionTimeoutError("no answer")
+
+    task = await scenario.command(zone2.play_media(MagicMock()))
+    await scenario.advance(60)
+
+    with pytest.raises(PlayerCommandFailed, match="does not answer"):
+        await task
+    assert [name for name, _ in fakes[ZONE_2].commands] == ["async_power_on", "async_power_off"]
+
+
+async def test_a_silent_renderer_switches_nothing_while_a_zone_is_on(scenario: Scenario) -> None:
+    """The main zone is on, so the renderer is not asleep but broken: no zone is touched."""
+    main, zone2, fakes, _device = await _older_receiver(scenario)
+    fakes[ZONE_MAIN].power = "ON"
+    await main.receiver.async_update(settings=False)
+    await scenario.advance(90)
+    renderer = cast("Any", main.receiver.renderer)
+    renderer.async_get_device.side_effect = UpnpConnectionTimeoutError("no answer")
+
+    with pytest.raises(PlayerCommandFailed, match="does not answer"):
+        await zone2.play_media(MagicMock())
+    assert fakes[ZONE_2].commands == []
+
+
+@pytest.mark.parametrize("was_on", [False, True])
+async def test_the_main_zone_goes_back_when_the_receiver_takes_it_along(
+    scenario: Scenario, was_on: bool
+) -> None:
+    """Music for Zone 2 alone: the main zone is off again, or back on its input."""
+    _, zone2, fakes, device = await _older_receiver(scenario)
+    if was_on:
+        fakes[ZONE_MAIN].power = "ON"
+    _takes_the_main_zone_along(device, fakes[ZONE_MAIN])
+
+    await scenario.play(_player(zone2).player_id)
+    device.current_track_uri = zone2._stream_url
+    await scenario.advance(5)
+
+    assert fakes[ZONE_MAIN].power == ("ON" if was_on else "STANDBY")
+    assert fakes[ZONE_MAIN].input_func == ("BD" if was_on else "NET/USB")
+    assert _player(zone2).playback_state == PlaybackState.PLAYING
+
+
+async def test_a_main_zone_in_the_group_stays_on(scenario: Scenario) -> None:
+    """The main zone was grouped with Zone 2 meanwhile: it plays along."""
+    _, zone2, fakes, device = await _older_receiver(scenario)
+    _takes_the_main_zone_along(device, fakes[ZONE_MAIN])
+
+    await scenario.play(_player(zone2).player_id)
+    zone2._grouped.add(ZONE_MAIN)
+    await scenario.advance(30)
+
+    assert fakes[ZONE_MAIN].power == "ON"
+
+
+async def test_a_main_zone_switched_on_in_music_assistant_stays_on(scenario: Scenario) -> None:
+    """The user switches the main zone on right after the start: it joins the music."""
+    main, zone2, fakes, _device = await _older_receiver(scenario)
+
+    await scenario.play(_player(zone2).player_id)
+    await (await scenario.command(main.join_network()))
+    await scenario.advance(30)
+
+    assert fakes[ZONE_MAIN].power == "ON"
+    assert fakes[ZONE_MAIN].input_func == "NET/USB"
+
+
+async def test_newer_receivers_are_not_watched(scenario: Scenario) -> None:
+    """An AVR-X leaves its main zone alone: one that comes on was switched on by someone."""
+    _, zone2, fakes, device = await _older_receiver(scenario)
+    fakes[ZONE_MAIN].receiver_type = "avr-x"
+    _takes_the_main_zone_along(device, fakes[ZONE_MAIN])
+
+    await scenario.play(_player(zone2).player_id)
+    await scenario.advance(30)
+
+    assert fakes[ZONE_MAIN].power == "ON"
+
+
+async def test_a_main_zone_switched_on_later_stays_on(scenario: Scenario) -> None:
+    """Only the first seconds count: later the user switched the main zone on."""
+    _, zone2, fakes, device = await _older_receiver(scenario)
+
+    await scenario.play(_player(zone2).player_id)
+    device.transport_state = TransportState.PLAYING
+    device.current_track_uri = zone2._stream_url
+    await scenario.advance(20)
+    fakes[ZONE_MAIN].power = "ON"
+    fakes[ZONE_MAIN].input_func = "NET/USB"
+    await scenario.advance(30)
+
+    assert fakes[ZONE_MAIN].power == "ON"
+
+
+async def test_the_main_zone_is_left_alone_when_zones_are_not_switched(
+    scenario: Scenario,
+) -> None:
+    """The provider is set to switch no zone by itself."""
+    main, zone2, fakes, device = await _older_receiver(scenario)
+    _takes_the_main_zone_along(device, fakes[ZONE_MAIN])
+    original = main.get_config_value
+
+    def configured(key: str, default: Any = None) -> Any:
+        return False if key == CONF_SWITCH_ZONES else original(key, default)
+
+    with patch.object(main, "get_config_value", configured):
+        await scenario.play(_player(zone2).player_id)
+        await scenario.advance(30)
+
+    assert fakes[ZONE_MAIN].power == "ON"
+
+
+async def test_receivers_are_looked_for_sooner_at_first() -> None:
+    """A receiver missed while the server starts is not missing for five minutes."""
+    provider, mass = _provider()
+    provider.discover_players = AsyncMock()  # type: ignore[method-assign]
+
+    await provider.loaded_in_mass()
+    for _ in range(4):
+        await provider._rediscover()
+
+    delays = [call.args[0] for call in mass.call_later.call_args_list]
+    assert delays == [30, 60, 120, REDISCOVERY_INTERVAL, REDISCOVERY_INTERVAL]

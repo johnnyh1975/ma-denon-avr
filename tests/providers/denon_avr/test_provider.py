@@ -47,6 +47,7 @@ def _provider(**config: Any) -> tuple[DenonAvrProvider, MagicMock]:
     provider.config.get_value = lambda key, default=None: values.get(key, default)
     provider._receivers = {}
     provider._undescribed = {}
+    provider._rediscoveries = 0
     provider._discovery_lock = asyncio.Lock()
     provider._http_client = None
     provider.unloading = False

@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ._vendor.denonavr import DenonAVR
 from ._vendor.denonavr.exceptions import AvrNetworkError, AvrTimoutError, DenonAvrError
-from .constants import EXTRA_ZONES, SETTINGS_POLL_EVERY, ZONE_2, ZONE_3, ZONE_MAIN
+from .constants import EXTRA_ZONES, SETTINGS_POLL_EVERY, WAKING_TIME, ZONE_2, ZONE_3, ZONE_MAIN
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterable
@@ -37,6 +38,15 @@ UNREACHABLE_ERRORS: tuple[type[Exception], ...] = (
     AvrTimoutError,
     OSError,
     asyncio.TimeoutError,
+)
+
+# the library stumbles over an answer it does not expect, as some older receivers give
+UNREADABLE_ERRORS: tuple[type[Exception], ...] = (
+    DenonAvrError,
+    AttributeError,
+    LookupError,
+    TypeError,
+    ValueError,
 )
 
 type ZoneListener = Callable[[], None]
@@ -91,6 +101,9 @@ class DenonReceiver:
         self._listeners: dict[str, list[ZoneListener]] = {}
         self._update_lock = asyncio.Lock()
         self._updates_since_settings = 0
+        # whether a zone is on, and when the first one last came on (time.monotonic)
+        self._awake: bool | None = None
+        self._awake_since: float | None = None
         self._telnet_task: asyncio.Task[None] | None = None
         self._telnet_started = False
         # called once the last zone player left the connection; set by the provider
@@ -120,6 +133,18 @@ class DenonReceiver:
         if brand and model.lower().startswith(brand.lower() + " "):
             model = model[len(brand) + 1 :]
         return model or "AV receiver"
+
+    @property
+    def before_avr_x(self) -> bool:
+        """Return whether the receiver is older than the AVR-X series, such as an AVR-1912."""
+        return getattr(self.avr, "receiver_type", None) == "avr"
+
+    @property
+    def waking(self) -> bool:
+        """Return whether every zone is off, or the first one came on only just now."""
+        if not self._awake:
+            return True
+        return self._awake_since is not None and time.monotonic() - self._awake_since < WAKING_TIME
 
     @property
     def serial_number(self) -> str | None:
@@ -227,9 +252,9 @@ class DenonReceiver:
                 self.available = False
                 self._notify(None)
                 raise
-            except DenonAvrError as err:
+            except UNREADABLE_ERRORS as err:
                 # a receiver that answers but rejects one of the reads stays available
-                self.logger.debug("Update incomplete: %s", err)
+                self.logger.debug("Update incomplete: %r", err)
             if not self.available:
                 self.logger.debug("Receiver is reachable")
             self.available = True
@@ -271,9 +296,9 @@ class DenonReceiver:
                 await zone.async_update()
             except UNREACHABLE_ERRORS:
                 raise
-            except DenonAvrError as err:
+            except UNREADABLE_ERRORS as err:
                 # one zone that rejects the read must not stop the others
-                self.logger.debug("Update of %s incomplete: %s", name, err)
+                self.logger.debug("Update of %s incomplete: %r", name, err)
                 failed = True
         if not self._zones_checked:
             count = self._zone_count()
@@ -323,6 +348,10 @@ class DenonReceiver:
 
         :param zone: The zone whose state changed, None for all of them.
         """
+        awake = any(avr.power == "ON" for avr in self.avr.zones.values())
+        if awake and self._awake is False:
+            self._awake_since = time.monotonic()
+        self._awake = awake
         targets = self._listeners.values() if zone is None else [self._listeners.get(zone, [])]
         for listeners in list(targets):
             for listener in list(listeners):

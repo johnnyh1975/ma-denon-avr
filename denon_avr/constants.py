@@ -75,12 +75,26 @@ ANNOUNCEMENT_CHECK_INTERVAL: Final = 1
 SETTINGS_POLL_EVERY: Final = 6
 # how often receivers that could not be reached are tried again
 REDISCOVERY_INTERVAL: Final = 300
+# and sooner in the first minutes: a receiver that was busy or asleep while the server
+# started must not be missing for the whole interval
+REDISCOVERY_FIRST_DELAYS: Final = (30, 60, 120)
 # a receiver that is still booting answers without its description: how often and how soon
 # it is asked again before it is taken as it is
 DESCRIPTION_RETRIES: Final = 3
 DESCRIPTION_RETRY_DELAY: Final = 30
 # how long a discovery waits for the SSDP search before it goes on with the manual addresses
 SSDP_TIMEOUT: Final = 20
+
+# older receivers (AVR-1912) run their media renderer only while a zone is on: how long after
+# the first zone came on it may still be starting, and how long and how often it is asked
+WAKING_TIME: Final = 60
+RENDERER_WAKE_TIME: Final = 40
+RENDERER_WAKE_DELAY: Final = 3
+# receivers from before the AVR-X series also switch the main zone on, to the network input,
+# when the renderer starts: how often and how soon the main zone is looked at after music
+# started in a second zone alone
+MAIN_ZONE_CHECKS: Final = 3
+MAIN_ZONE_CHECK_DELAY: Final = 3
 
 # inputs over which a stream arrives from the network: Music Assistant's own audio paths
 # (AirPlay, DLNA, Sendspin via AirPlay) land on one of these, so they are no foreign source.
