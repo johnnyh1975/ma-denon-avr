@@ -900,6 +900,7 @@ class DenonZonePlayer(PlayerProtocol):
             await device.async_wait_for_can_play(10)
             await device.async_play()
         except RENDERER_ERRORS as err:
+            await self._clear_renderer(device)
             self._forget_renderer()
             raise PlayerCommandFailed(
                 f"{self.display_name}: the receiver did not take the stream: {err}"
@@ -1743,6 +1744,20 @@ class DenonZonePlayer(PlayerProtocol):
         except RENDERER_ERRORS as err:
             self._forget_renderer()
             raise PlayerCommandFailed(f"{self.display_name}: {description} failed: {err}") from err
+
+    async def _clear_renderer(self, device: DmrDevice) -> None:
+        """
+        Stop a renderer whose start failed: it may hold the stream, or still start it later.
+
+        The state is read first: the library sends no Stop while the last known state does
+        not allow one, and that state is from before the start.
+
+        :param device: The media renderer that did not take the stream.
+        """
+        with contextlib.suppress(*RENDERER_ERRORS):
+            await device.async_update()
+        with contextlib.suppress(*RENDERER_ERRORS):
+            await device.async_stop()
 
     def _forget_renderer(self) -> None:
         """Find the renderer again next time: its address or description may have changed."""

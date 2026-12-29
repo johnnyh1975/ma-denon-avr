@@ -51,11 +51,12 @@ def _status(zone: str, power: str, source: str, volume: str) -> str:
     )
 
 
-def _avr_1912(lines: str) -> httpx.MockTransport:
+def _avr_1912(lines: str, asked: list[str] | None = None) -> httpx.MockTransport:
     """
     Return an AVR-1912 on the network, with both zones on NET/USB.
 
     :param lines: The lines of the display on the network input, as XML.
+    :param asked: Collects the path of every request.
     """
     pages = {
         "formMainZone_MainZoneXml.xml": _status("MAIN ZONE", "ON", "NET/USB", "-40.0"),
@@ -65,6 +66,8 @@ def _avr_1912(lines: str) -> httpx.MockTransport:
     }
 
     def answer(request: httpx.Request) -> httpx.Response:
+        if asked is not None:
+            asked.append(request.url.raw_path.decode())
         page = pages.get(request.url.path.rsplit("/", 1)[-1])
         if request.method != "GET" or page is None:
             return httpx.Response(404)
@@ -88,6 +91,62 @@ async def test_an_empty_display_does_not_stop_the_update(lines: str) -> None:
     assert set(receiver.zones) == {ZONE_MAIN, ZONE_2}
     assert [zone.volume for zone in receiver.zones.values()] == [-40.0, -50.0]
     assert {zone.input_func for zone in receiver.zones.values()} == {"NET/USB"}
+
+
+async def test_a_poll_reads_no_page_twice() -> None:
+    """The network module of an older receiver is slow: a poll of both zones is four requests."""
+    asked: list[str] = []
+    transport = _avr_1912("<value>Now Playing</value>" * 9, asked)
+    async with httpx.AsyncClient(transport=transport) as client:
+        receiver = DenonReceiver(
+            HOST, logging.getLogger("test_denon_avr"), extra_zones=[ZONE_2], http_client=client
+        )
+        await receiver.async_setup()
+        polls = []
+        for _ in range(2):
+            asked.clear()
+            await receiver.async_update(settings=False)
+            polls.append(sorted(asked))
+
+    # the second poll asks again: a page is kept for one poll only
+    assert (
+        polls
+        == [
+            [
+                "/goform/formMainZone_MainZoneXml.xml",
+                "/goform/formMainZone_MainZoneXml.xml?ZoneName=Zone2",
+                "/goform/formMainZone_MainZoneXmlStatus.xml",
+                "/goform/formZone2_Zone2XmlStatus.xml",
+            ]
+        ]
+        * 2
+    )
+
+
+async def test_a_poll_sees_changes_of_an_older_receiver() -> None:
+    """Power, input and volume follow the receiver, with fewer requests as well."""
+    async with httpx.AsyncClient(transport=_avr_1912("")) as client:
+        receiver = DenonReceiver(
+            HOST, logging.getLogger("test_denon_avr"), extra_zones=[ZONE_2], http_client=client
+        )
+        await receiver.async_setup()
+        pages = {
+            "formMainZone_MainZoneXml.xml": _status("MAIN ZONE", "OFF", "BD", "-30.0"),
+            "formMainZone_MainZoneXmlStatus.xml": _status("MAIN ZONE", "OFF", "BD", "-30.0"),
+            "formZone2_Zone2XmlStatus.xml": _status("ZONE2", "ON", "TUNER", "-20.0"),
+        }
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=pages[request.url.path.rsplit("/", 1)[-1]])
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as changed:
+            receiver.avr.set_async_client_getter(lambda: changed)
+            await receiver.async_update(settings=False)
+
+    main, zone2 = receiver.zones.values()
+    assert (main.power, main.input_func, main.volume) == ("OFF", "BD", -30.0)
+    assert (zone2.power, zone2.input_func, zone2.volume) == ("ON", "TUNER", -20.0)
+    assert main.input_func_list == zone2.input_func_list == sorted(INPUTS)
 
 
 async def test_an_answer_the_library_stumbles_over_fails_no_command(scenario: Scenario) -> None:
@@ -188,6 +247,32 @@ async def test_a_renderer_that_stays_silent_leaves_the_zone_off(scenario: Scenar
     with pytest.raises(PlayerCommandFailed, match="does not answer"):
         await task
     assert [name for name, _ in fakes[ZONE_2].commands] == ["async_power_on", "async_power_off"]
+
+
+async def test_a_failed_start_stops_the_renderer(scenario: Scenario) -> None:
+    """The renderer took the address of the stream but fails to play: it is not left with it."""
+    _, zone2, _, device = await _older_receiver(scenario)
+    device.async_play.side_effect = UpnpConnectionTimeoutError("no answer")
+    order: list[str] = []
+    device.async_update.side_effect = lambda: order.append("update")
+    device.async_stop.side_effect = lambda: order.append("stop")
+
+    with pytest.raises(PlayerCommandFailed, match="did not take the stream"):
+        await zone2.play_media(MagicMock())
+
+    device.async_set_transport_uri.assert_awaited_once()
+    assert order[-2:] == ["update", "stop"]
+    assert not zone2._streaming
+
+
+async def test_a_failed_start_is_reported_when_the_renderer_is_gone(scenario: Scenario) -> None:
+    """The renderer does not answer the clean-up either: the error of the start is shown."""
+    _, zone2, _, device = await _older_receiver(scenario)
+    device.async_play.side_effect = UpnpConnectionTimeoutError("no play")
+    device.async_stop.side_effect = UpnpConnectionTimeoutError("no stop")
+
+    with pytest.raises(PlayerCommandFailed, match="no play"):
+        await zone2.play_media(MagicMock())
 
 
 async def test_a_silent_renderer_switches_nothing_while_a_zone_is_on(scenario: Scenario) -> None:
