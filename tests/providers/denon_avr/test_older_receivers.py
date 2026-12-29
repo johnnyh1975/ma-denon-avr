@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
-from async_upnp_client.exceptions import UpnpConnectionTimeoutError
+from async_upnp_client.exceptions import UpnpCommunicationError, UpnpConnectionTimeoutError
 from async_upnp_client.profiles.dlna import TransportState
 from music_assistant_models.enums import PlaybackState
 from music_assistant_models.errors import PlayerCommandFailed
@@ -306,6 +306,77 @@ async def test_the_main_zone_goes_back_when_the_receiver_takes_it_along(
     assert fakes[ZONE_MAIN].power == ("ON" if was_on else "STANDBY")
     assert fakes[ZONE_MAIN].input_func == ("BD" if was_on else "NET/USB")
     assert _player(zone2).playback_state == PlaybackState.PLAYING
+
+
+async def _put_back(
+    scenario: Scenario,
+) -> tuple[DenonZonePlayer, dict[str, SimpleNamespace], SimpleNamespace]:
+    """Play in Zone 2, and let the main zone come on and be put back."""
+    _, zone2, fakes, device = await _older_receiver(scenario)
+    _takes_the_main_zone_along(device, fakes[ZONE_MAIN])
+    await scenario.play(_player(zone2).player_id)
+    device.current_track_uri = zone2._stream_url
+    await scenario.advance(4)
+    assert fakes[ZONE_MAIN].power == "STANDBY"
+    return zone2, fakes, device
+
+
+@pytest.mark.parametrize("polled", [False, True])
+async def test_a_main_zone_the_music_needs_stays_on(scenario: Scenario, polled: bool) -> None:
+    """Without the main zone the receiver drops the music: the next start leaves it on."""
+    zone2, fakes, device = await _put_back(scenario)
+    device.transport_state = TransportState.STOPPED
+    if polled:
+        await zone2.poll()
+
+    await zone2.play_media(MagicMock())
+    await scenario.advance(30)
+
+    assert zone2.receiver.needs_main_zone
+    assert fakes[ZONE_MAIN].power == "ON"
+
+
+async def test_a_skip_does_not_keep_the_main_zone_on(scenario: Scenario) -> None:
+    """The next start comes while the music still plays: it did not need the main zone."""
+    zone2, fakes, _device = await _put_back(scenario)
+
+    await zone2.play_media(MagicMock())
+    await scenario.advance(30)
+
+    assert not zone2.receiver.needs_main_zone
+    assert fakes[ZONE_MAIN].power == "STANDBY"
+
+
+async def test_music_the_user_stops_did_not_need_the_main_zone(scenario: Scenario) -> None:
+    """The user stops the music soon after the main zone was put back, and starts it again."""
+    zone2, _fakes, device = await _put_back(scenario)
+    await zone2.stop()
+    device.transport_state = TransportState.STOPPED
+
+    await zone2.play_media(MagicMock())
+
+    assert not zone2.receiver.needs_main_zone
+
+
+async def test_an_unreadable_title_does_not_lose_the_renderer(scenario: Scenario) -> None:
+    """The receiver returns the title in its own encoding: the zone goes on playing, then stops."""
+    main, zone2, _fakes, device = await _older_receiver(scenario)
+    await scenario.play(_player(zone2).player_id)
+    unreadable = UpnpCommunicationError("no UTF-8")
+    unreadable.__cause__ = UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "invalid")
+    device.async_update.side_effect = unreadable
+    device.current_track_uri = "http://elsewhere/before"
+    renderer = cast("Any", main.receiver.renderer)
+    renderer.forget.reset_mock()
+
+    device.transport_state = TransportState.PLAYING
+    await zone2.poll()
+    assert _player(zone2).playback_state == PlaybackState.PLAYING
+
+    device.transport_state = TransportState.STOPPED
+    await zone2.poll()
+    assert zone2._attr_playback_state == PlaybackState.IDLE
+    renderer.forget.assert_not_called()
 
 
 async def test_a_main_zone_in_the_group_stays_on(scenario: Scenario) -> None:

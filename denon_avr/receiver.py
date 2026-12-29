@@ -104,6 +104,9 @@ class DenonReceiver:
         # whether a zone is on, and when the first one last came on (time.monotonic)
         self._awake: bool | None = None
         self._awake_since: float | None = None
+        # whether the music of a second zone ended when the main zone was put back: some
+        # receivers play the network in a second zone only along with the main zone
+        self.needs_main_zone = False
         self._telnet_task: asyncio.Task[None] | None = None
         self._telnet_started = False
         # called once the last zone player left the connection; set by the provider
