@@ -20,7 +20,9 @@ from music_assistant_models.enums import PlaybackState
 from music_assistant_models.errors import PlayerCommandFailed
 
 from music_assistant.providers.denon_avr.constants import (
+    AIRPLAY_MAIN_ZONE_DELAY,
     CONF_SWITCH_ZONES,
+    OPT_MUSIC_ZONE,
     REDISCOVERY_INTERVAL,
     ZONE_2,
     ZONE_MAIN,
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
     from tests.scenarios.harness import Scenario
 
 HOST = "192.0.2.10"
+HARNESS = "tests.scenarios.harness"
 # the inputs of the stand-ins of test_player.py, which report no names of the user
 INPUTS = ["SOURCE", "TUNER", "NET/USB", "DVD", "BD"]
 # the inputs the recorded AVR-1912 shows (SourceDelete is USE), by the names its user gave them
@@ -442,6 +445,121 @@ async def test_the_main_zone_is_left_alone_when_zones_are_not_switched(
         await scenario.advance(30)
 
     assert fakes[ZONE_MAIN].power == "ON"
+
+
+# --- AirPlay in Zone 2 of the models of 2011 ---
+
+
+async def _airplay_in_zone_2(
+    scenario: Scenario, model: str = "AVR-1912"
+) -> tuple[DenonZonePlayer, dict[str, SimpleNamespace]]:
+    """Let the music of the receiver's player, over AirPlay, play in Zone 2; both zones are off."""
+    main, _, fakes, _ = await _older_receiver(scenario)
+    fakes[ZONE_MAIN].model_name = model
+    await main.set_option(OPT_MUSIC_ZONE, ZONE_2)
+    await scenario.idle()
+    return main, fakes
+
+
+async def _start_awaited(scenario: Scenario, main: DenonZonePlayer) -> tuple[float, str]:
+    """Play on the receiver's player; return after how long AirPlay started, and the main zone then."""
+    player = _player(main)
+    output = next(
+        protocol
+        for protocol in player.attached_protocols.values()
+        if protocol.provider.domain == "airplay"
+    )
+    play_media = output.play_media
+    begun = scenario._clock.now
+    started: list[tuple[float, str]] = []
+
+    async def play(media: Any) -> None:
+        started.append((scenario._clock.now - begun, main.receiver.zones[ZONE_MAIN].power or ""))
+        await play_media(media)
+
+    # the music may start later than the harness expects of a player
+    with patch.object(output, "play_media", play), patch(f"{HARNESS}.PLAYBACK_START_TIMEOUT", 60):
+        await scenario.play(player.player_id)
+    assert len(started) == 1
+    return started[0]
+
+
+async def test_airplay_in_zone_2_takes_the_main_zone_along(scenario: Scenario) -> None:
+    """
+    Both zones are off: AirPlay starts once the main zone was on for a while.
+
+    An AVR-1912 did not answer AirPlay for the first 11 seconds after Zone 2 alone came on,
+    and played on the next try, with both zones on (issue 19).
+    """
+    main, fakes = await _airplay_in_zone_2(scenario)
+
+    waited, main_zone = await _start_awaited(scenario, main)
+
+    assert main_zone == "ON"
+    assert waited >= AIRPLAY_MAIN_ZONE_DELAY
+    assert fakes[ZONE_2].power == "ON"
+    # AirPlay picks the input of the main zone itself
+    fakes[ZONE_MAIN].async_set_input_func.assert_not_awaited()
+
+
+async def test_airplay_in_zone_2_waits_for_nothing_while_the_main_zone_is_on(
+    scenario: Scenario,
+) -> None:
+    """The main zone is on already: the music starts at once, and the main zone stays on after it."""
+    main, fakes = await _airplay_in_zone_2(scenario)
+    fakes[ZONE_MAIN].power = "ON"
+    fakes[ZONE_MAIN].input_func = "NET/USB"
+
+    waited, _ = await _start_awaited(scenario, main)
+    await scenario.mass.players.cmd_power(_player(main).player_id, False)
+    await scenario.idle()
+
+    assert waited < 1
+    assert fakes[ZONE_2].power == "STANDBY"
+    assert fakes[ZONE_MAIN].power == "ON"
+
+
+@pytest.mark.parametrize(("source", "power"), [("NET/USB", "STANDBY"), ("BD", "ON")])
+async def test_the_main_zone_taken_along_goes_off_with_the_music(
+    scenario: Scenario, source: str, power: str
+) -> None:
+    """Off ends it in both zones, but not a film somebody started in the main zone meanwhile."""
+    main, fakes = await _airplay_in_zone_2(scenario)
+    await _start_awaited(scenario, main)
+    fakes[ZONE_MAIN].input_func = source
+
+    await scenario.mass.players.cmd_power(_player(main).player_id, False)
+    await scenario.idle()
+
+    assert fakes[ZONE_2].power == "STANDBY"
+    assert fakes[ZONE_MAIN].power == power
+
+
+async def test_music_that_moves_to_zone_2_keeps_the_main_zone_on(scenario: Scenario) -> None:
+    """The main zone plays over AirPlay: with Zone 2 chosen it stays on, or the music would end."""
+    main, _, fakes, _ = await _older_receiver(scenario)
+    fakes[ZONE_MAIN].model_name = "AVR-2112CI"
+    await scenario.play(_player(main).player_id)
+    fakes[ZONE_MAIN].input_func = "NET/USB"
+    main.refresh()
+
+    await main.set_option(OPT_MUSIC_ZONE, ZONE_2)
+    await scenario.idle()
+
+    assert fakes[ZONE_2].power == "ON"
+    assert fakes[ZONE_MAIN].power == "ON"
+
+
+@pytest.mark.parametrize("model", ["AVR-1913", "AVR-3313CI", "*AVR-X2000"])
+async def test_later_models_play_airplay_in_zone_2_alone(scenario: Scenario, model: str) -> None:
+    """Models from 2012 on do not need the main zone: it stays off."""
+    main, fakes = await _airplay_in_zone_2(scenario, model)
+
+    waited, _ = await _start_awaited(scenario, main)
+
+    assert waited < 1
+    assert fakes[ZONE_2].power == "ON"
+    assert fakes[ZONE_MAIN].power == "STANDBY"
 
 
 async def test_receivers_are_looked_for_sooner_at_first() -> None:

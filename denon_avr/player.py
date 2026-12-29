@@ -59,6 +59,7 @@ from music_assistant.models.player_protocol import PlayerProtocol
 from ._vendor.denonavr.exceptions import AvrCommandError, DenonAvrError
 from .constants import (
     ACTION_TAKE_OVER_OUTPUTS,
+    AIRPLAY_MAIN_ZONE_DELAY,
     ANNOUNCE_DEFAULTS,
     ANNOUNCEMENT_CHECK_INTERVAL,
     CONF_ANNOUNCE_DEFAULTS_SET,
@@ -399,6 +400,8 @@ class DenonZonePlayer(PlayerProtocol):
         self._streaming = False
         # when the main zone was last put back after this zone's music switched it on
         self._put_back_at: float | None = None
+        # whether the main zone is on only because AirPlay in the chosen zone needs it
+        self._main_zone_along = False
         # the zones last shown synced to this player
         self._shown_members: list[str] = []
         # the zones grouped with this player in Music Assistant
@@ -754,8 +757,11 @@ class DenonZonePlayer(PlayerProtocol):
             main = self.receiver.zones[ZONE_MAIN]
             for zone in self._music_zones():
                 avr = self.receiver.zones[zone]
-                if avr.power == "ON" and not _plays_network(avr, main):
-                    await self._select_playback_input(zone)
+                if avr.power == "ON":
+                    if not _plays_network(avr, main):
+                        await self._select_playback_input(zone)
+                    if await self._take_main_zone_along():
+                        await asyncio.sleep(AIRPLAY_MAIN_ZONE_DELAY)
         self._playback_pending = True
         try:
             yield
@@ -779,11 +785,17 @@ class DenonZonePlayer(PlayerProtocol):
                 self.avr.async_power_on() if powered else self.avr.async_power_off(),
             )
             return
+        along = powered and self._playback_pending and await self._take_main_zone_along()
         for zone in self._music_zones():
             if powered:
                 await self._music_on(zone, select_input=self._playback_pending)
             else:
                 await self._music_off(zone)
+        if along:
+            await asyncio.sleep(AIRPLAY_MAIN_ZONE_DELAY)
+        if not powered and self._main_zone_along:
+            self._main_zone_along = False
+            await self._music_off(ZONE_MAIN)
 
     async def volume_set(self, volume_level: int) -> None:
         """
@@ -2089,6 +2101,38 @@ class DenonZonePlayer(PlayerProtocol):
         if wanted and avr.input_func != wanted:
             await self._command(f"select {wanted} in {zone}", avr.async_set_input_func(wanted))
 
+    def _airplay_needs_main_zone(self, zones: list[str]) -> bool:
+        """
+        Return whether the main zone has to be on for the music of the receiver's player.
+
+        :param zones: The zones the music plays in.
+        """
+        if ZONE_MAIN in zones or not self.receiver.airplay_needs_main_zone:
+            return False
+        player = self.player
+        output = (
+            player.attached_protocols.get(player.active_output_protocol or "") if player else None
+        )
+        # Sendspin rides on AirPlay; the receiver plays DLNA over its media renderer
+        return output is not None and output.provider.domain != DLNA_DOMAIN
+
+    async def _take_main_zone_along(self) -> bool:
+        """
+        Switch the main zone on when AirPlay in the chosen zone needs it.
+
+        :return: Whether it was off and comes on now: AirPlay answers only after a while.
+        """
+        main = self.receiver.zones[ZONE_MAIN]
+        if main.power == "ON" or not self._airplay_needs_main_zone(self._music_zones()):
+            return False
+        self.logger.info(
+            "%s plays AirPlay in another zone only while the main zone is on: switching it on",
+            self.display_name,
+        )
+        await self._music_on(ZONE_MAIN, select_input=False)
+        self._main_zone_along = True
+        return True
+
     async def _music_off(self, zone: str) -> None:
         """Switch a zone off, but only while it plays the network: never end a film."""
         avr = self.receiver.zones[zone]
@@ -2107,13 +2151,17 @@ class DenonZonePlayer(PlayerProtocol):
         )
         self.mass.config.set_protocol_value(self.protocol_id, CONF_MUSIC_ZONE, choice)
         after = self._music_zones(choice)
+        if ZONE_MAIN in after:
+            self._main_zone_along = False
         if playing:
             for zone in after:
                 if zone not in before:
                     await self._music_on(zone)
             for zone in before:
                 if zone not in after:
-                    if protocol := self.receiver.protocols.get(zone):
+                    if zone == ZONE_MAIN and self._airplay_needs_main_zone(after):
+                        self._main_zone_along = True
+                    elif protocol := self.receiver.protocols.get(zone):
                         await protocol.leave_music()
                     else:
                         await self._music_off(zone)

@@ -13,13 +13,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ._vendor.denonavr import DenonAVR
 from ._vendor.denonavr.exceptions import AvrNetworkError, AvrTimoutError, DenonAvrError
-from .constants import EXTRA_ZONES, SETTINGS_POLL_EVERY, WAKING_TIME, ZONE_2, ZONE_3, ZONE_MAIN
+from .constants import (
+    AIRPLAY_NEEDS_MAIN_ZONE,
+    EXTRA_ZONES,
+    SETTINGS_POLL_EVERY,
+    WAKING_TIME,
+    ZONE_2,
+    ZONE_3,
+    ZONE_MAIN,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterable
@@ -141,6 +150,12 @@ class DenonReceiver:
     def before_avr_x(self) -> bool:
         """Return whether the receiver is older than the AVR-X series, such as an AVR-1912."""
         return getattr(self.avr, "receiver_type", None) == "avr"
+
+    @property
+    def airplay_needs_main_zone(self) -> bool:
+        """Return whether the receiver plays AirPlay in another zone only along with the main zone."""
+        number = re.search(r"\d+", self.model)
+        return self.before_avr_x and number is not None and number[0] in AIRPLAY_NEEDS_MAIN_ZONE
 
     @property
     def waking(self) -> bool:

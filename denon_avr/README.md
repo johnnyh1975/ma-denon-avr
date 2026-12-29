@@ -44,9 +44,15 @@ alike:
 - **Power** of the receiver's player stands for the chosen zone. On switches it on; for
   playback a second zone is also switched to its network input (HEOS Music, Online Music or NET).
   Off switches it off only while it still plays the network, so music never ends a film.
+  - Receivers of 2011 (`AIRPLAY_NEEDS_MAIN_ZONE`) play AirPlay in another zone only while the main
+    zone is on and plays it too, says an owners' FAQ (avsforum.com, thread 1550945). An AVR-1912 did
+    not answer AirPlay for the first 11 seconds after Zone 2 alone was switched on; the next try, 24
+    seconds after, played in both zones. So a main zone that is off is switched on first, and
+    playback starts 20 seconds later (`AIRPLAY_MAIN_ZONE_DELAY`). Off then switches both off. This
+    is not tested on a receiver yet.
 - **Volume** and **mute** follow the chosen zone, not the main zone that AirPlay would set.
 - Changing the choice while music plays moves the music: the new zone starts it, the old one
-  stops it if it still plays the network.
+  stops it if it still plays the network. On receivers of 2011 the main zone stays on, as above.
 
 A zone's own player can also play by itself: it switches the zone on and to its network input and
 sends the stream to the receiver's UPnP media renderer (`renderer.py`, found through the DLNA
