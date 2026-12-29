@@ -7,8 +7,8 @@ media renderer.
 
 This page has the rules. How the parts fit together, with a diagram, and
 where a change belongs is in `ARCHITECTURE.md`; how to contribute is in
-`CONTRIBUTING.md`. A standard is written in one of the three and linked from
-the others.
+`CONTRIBUTING.md`. The rule itself is written here; the other two may sum
+it up.
 
 ## Layout
 
@@ -34,9 +34,11 @@ checks and those of the community catalog.
 ## Rules
 
 1. **Every fix comes with a test that fails without it.** Run the test with
-   the fix reverted and say in the pull request that it failed. The expected
-   value comes from the receiver (a recording, a report) or its
-   documentation, never from a run of the code.
+   the fix reverted and say in the pull request that it failed. What a
+   value from the receiver means is expected as the receiver (a recording, a
+   report) or its documentation says; everything else, such as discovery and
+   grouping, as it is meant to behave. Never copy an expectation from a run
+   of the code.
 2. **Tests start at the receiver.** Prefer what a receiver really sent.
    The denonavr project has recordings of many models in its `tests/xml`
    (MIT). A test with made-up answers says so, and why.
@@ -47,8 +49,10 @@ checks and those of the community catalog.
    If a second place needs the rule, it calls the first.
 5. **Never restructure and fix in the same pull request.** A move of code
    changes no behaviour, and a fix is small enough to read.
-6. **Music never ends a film.** A zone is switched off or moved only while it
-   still plays from the network. A change near this has a test for a zone on
+6. **Music never ends a film.** By itself, the provider switches a zone off
+   or moves it only while that zone still plays from the network. What the
+   user asks for is done: switching a zone off, or starting music in it. A
+   change near this has a test for a zone on
    the TV.
 7. **The event loop does not wait.** Blocking work goes in a thread. A
    background task catches what it can expect, such as an unreachable
@@ -65,9 +69,11 @@ checks and those of the community catalog.
 12. **Comments say why the code is as it is today**, history is in Git.
 13. **Docs say how things are now.** Behaviour goes in `denon_avr/README.md`,
     what users need in `README.md`.
-14. **Large modules do not grow.** A new topic gets a module of its own
+14. **Large modules take on no new topics.** A new topic gets a module of its own
     (`ARCHITECTURE.md`, "Size"). Do not split one only because it is long.
 15. **Leave releases to the maintainer**: no release and no tag.
+16. **Nothing goes to `main` directly**, no release notes or docs either: a
+    branch, a pull request, a squash merge.
 
 ## Pull requests
 

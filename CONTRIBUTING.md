@@ -56,7 +56,7 @@ under Settings, Providers.
 
 ## Release (maintainer)
 
-1. Commit `release-notes/vX.Y.Z.md`: its text becomes the release body, which the marketplace
+1. Add `release-notes/vX.Y.Z.md` through a pull request: its text becomes the release body, which the marketplace
    shows as "What's new".
 2. Actions tab → **Release** → **Run workflow** → enter the tag (`v0.1.0`). The workflow checks the
    tag, runs the full CI (catalog checks included) as a gate, and creates the release and its tag

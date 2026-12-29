@@ -39,7 +39,8 @@ flowchart TB
     AVR(["Denon or Marantz receiver"])
 
     CTRL <--> PLAYER
-    RECEIVER --> LIB
+    RECEIVER -->|"reads"| LIB
+    PLAYER -->|"commands"| LIB
     LIB <-->|"control: HTTP, telnet if switched on"| AVR
     RENDERER -->|"Zone 2 and 3: play this address (UPnP)"| AVR
     AUDIO ==>|"music of the receiver's player"| AVR
@@ -51,7 +52,7 @@ Thin lines are control, thick lines are music.
 | Part | Is responsible for | Leaves to others |
 |---|---|---|
 | `provider.py` | finding receivers, connecting them once, registering a player per zone, ids | what a zone does |
-| `player.py` | one zone in Music Assistant: power, volume, input, options, grouping, who has the stream | how the receiver is asked |
+| `player.py` | one zone in Music Assistant: power, volume, input, options, grouping, who has the stream. It sends its commands to the library itself | when and how the state is read |
 | `receiver.py` | the connection to one receiver: polling, telnet, which zones exist, the volume scale | Music Assistant's players and groups |
 | `renderer.py` | finding the receiver's media renderer, for Zone 2 and Zone 3 | when a zone may play |
 | `_vendor/denonavr/` | the receiver's protocol | everything else. It is a copy: see [its README](denon_avr/_vendor/README.md) |
@@ -95,7 +96,7 @@ sequenceDiagram
 | **HTTP first, telnet only on request** | Most receivers take one telnet client, and Home Assistant often holds it |
 | **The main zone is a control protocol**, Zone 2 and Zone 3 are native players | AirPlay and DLNA bring the audio of the receiver's player. The other zones have no audio protocol, and would count as unreachable |
 | **The last start wins the stream** | A receiver has one network stream, shared by AirPlay, DLNA, HEOS, and all zones |
-| **A zone is only switched off while it still plays from the network** | Music must never end a film |
+| **By itself, the provider switches a zone off only while it still plays from the network** | Music must never end a film |
 | **The library ships with the provider**, with two small changes | The released version cannot be installed on Python 3.14. The folder goes once a release has both |
 | **The behaviour is modelled on what is there**: Yamaha MusicCast for options, Denon AVR Plus for "Music plays in" | Users find the same thing in the same place |
 

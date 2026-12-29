@@ -142,10 +142,10 @@ the rules are in [AGENTS.md](AGENTS.md).
 ## Library
 
 Receiver communication uses [denonavr](https://github.com/ol-iver/denonavr) (MIT), the library Home
-Assistant's own Denon integration uses. Version 1.3.3 ships in `denon_avr/_vendor/` with one change
-(`ifaddr` instead of `netifaces`, as in denonavr's pull request 412), because `netifaces` has no
-wheels for Python 3.14. Once a denonavr release has that change, the provider uses the package
-again; `denon_avr/_vendor/README.md` says how.
+Assistant's own Denon integration uses. Version 1.3.3 ships in `denon_avr/_vendor/` with two changes:
+`ifaddr` instead of `netifaces`, which has no wheels for Python 3.14 (denonavr's pull request 412),
+and one line for an empty status line of older receivers (pull request 451). Once a denonavr release
+has both, the provider uses the package again; `denon_avr/_vendor/README.md` says how.
 
 ## Licence
 
