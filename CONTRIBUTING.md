@@ -23,6 +23,15 @@ Bug reports, receiver tests, and pull requests are welcome.
 4. **Run the tests** as below.
 5. **Open the pull request** and fill in the template. The maintainer reviews and squash-merges it.
 
+### Change a text or a setting
+
+Many read them on a phone, and only once. [AGENTS.md](AGENTS.md) has the rules (11 and 17 to 20), in short:
+
+- **A setting:** one sentence on what it does. The details go in [denon_avr/README.md](denon_avr/README.md).
+- **An error:** first what to do, then why.
+- **Something that changes another player:** say what changes, and how to go back.
+- **The pull request:** pictures of the setting at phone width, light and dark, with example data.
+
 ## Run the tests
 
 The tests use the scenario harness of the server's own test suite, so they run inside a checkout of

@@ -74,6 +74,17 @@ checks and those of the community catalog.
 15. **Leave releases to the maintainer**: no release and no tag.
 16. **Nothing goes to `main` directly**, no release notes or docs either: a
     branch, a pull request, a squash merge.
+17. **Short in the settings, complete in the docs.** The description of a
+    setting says what it does in one sentence, up to about 15 words in English.
+    What would surprise the user stays, such as "switches the HEOS player off".
+    The details go in `denon_avr/README.md`. Longer descriptions from before are
+    shortened when they are changed anyway.
+18. **A message says first what to do, then why.** An error names the next step.
+19. **What takes something over says so first.** A setting that changes another
+    player, or several things at once, says what changes and how to go back.
+20. **Show a new or changed setting before it is merged**: pictures of it in
+    Music Assistant in the pull request, at phone width, light and dark, with
+    example data.
 
 ## Pull requests
 
