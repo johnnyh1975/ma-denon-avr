@@ -38,6 +38,18 @@ SEARCH_TIMEOUT = 4
 RENDERER_ERRORS: tuple[type[Exception], ...] = (UpnpError, ClientError, TimeoutError, OSError)
 
 
+def is_unreadable(err: Exception) -> bool:
+    """
+    Return whether the renderer answered, but with text that is no valid UTF-8.
+
+    Denon receivers return titles with special characters in an encoding of their own
+    (music-assistant/support#5457). The renderer is there and plays.
+
+    :param err: The error of a request to the renderer.
+    """
+    return isinstance(err, UpnpError) and isinstance(err.__cause__, UnicodeDecodeError)
+
+
 async def find_description_url(host: str) -> str | None:
     """
     Return the description URL of the media renderer at a host, or None.

@@ -95,6 +95,8 @@ RENDERER_WAKE_DELAY: Final = 3
 # started in a second zone alone
 MAIN_ZONE_CHECKS: Final = 3
 MAIN_ZONE_CHECK_DELAY: Final = 3
+# music that ends this soon (in seconds) after the main zone was put back ended because of it
+MAIN_ZONE_NEEDED_WITHIN: Final = 15
 
 # inputs over which a stream arrives from the network: Music Assistant's own audio paths
 # (AirPlay, DLNA, Sendspin via AirPlay) land on one of these, so they are no foreign source.

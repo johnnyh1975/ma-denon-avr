@@ -104,6 +104,9 @@ class DenonReceiver:
         # whether a zone is on, and when the first one last came on (time.monotonic)
         self._awake: bool | None = None
         self._awake_since: float | None = None
+        # whether the music of a second zone ended when the main zone was put back: some
+        # receivers play the network in a second zone only along with the main zone
+        self.needs_main_zone = False
         self._telnet_task: asyncio.Task[None] | None = None
         self._telnet_started = False
         # called once the last zone player left the connection; set by the provider
@@ -290,10 +293,15 @@ class DenonReceiver:
         read that failed decides nothing, so a passing error at start-up hides no zone.
         """
         zones = self.avr.zones if not self._zones_checked else self.zones
+        # the pages read for one zone also serve the next ones
+        cache_id = time.monotonic() if self.before_avr_x and self._zones_checked else None
         failed = False
         for name, zone in zones.items():
             try:
-                await zone.async_update()
+                if cache_id is None:
+                    await zone.async_update()
+                else:
+                    await self._async_update_older_zone(zone, cache_id)
             except UNREACHABLE_ERRORS:
                 raise
             except UNREADABLE_ERRORS as err:
@@ -312,6 +320,26 @@ class DenonReceiver:
                     name for name, zone in zones.items() if name != ZONE_MAIN and zone.power is None
                 }
                 self._zones_checked = True
+
+    async def _async_update_older_zone(self, zone: DenonAVR, cache_id: float) -> None:
+        """
+        Read a zone of a receiver from before the AVR-X series with fewer requests.
+
+        These receivers answer a page for each value, and their network module is slow. The
+        library reads every zone on its own, so it fetches the page of the main zone, which
+        lists the inputs, once per zone. It also reads what the display shows about the
+        music, which nothing here uses.
+
+        :param zone: The zone to read.
+        :param cache_id: The same for all zones of one update: a page is fetched only once.
+        """
+        # the library offers no update without the display, so its parts are updated here
+        await zone._device.async_update(global_update=True, cache_id=cache_id)
+        await zone.input.async_update_inputfuncs(global_update=True, cache_id=cache_id)
+        await zone.input.async_update_state(global_update=True, cache_id=cache_id)
+        await zone.soundmode.async_update(global_update=True, cache_id=cache_id)
+        await zone.tonecontrol.async_update(global_update=True, cache_id=cache_id)
+        await zone.vol.async_update(global_update=True, cache_id=cache_id)
 
     def _zone_count(self) -> int:
         """Return the number of zones in the receiver's description, 0 when it gives none."""

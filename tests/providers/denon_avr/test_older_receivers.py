@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
-from async_upnp_client.exceptions import UpnpConnectionTimeoutError
+from async_upnp_client.exceptions import UpnpCommunicationError, UpnpConnectionTimeoutError
 from async_upnp_client.profiles.dlna import TransportState
 from music_assistant_models.enums import PlaybackState
 from music_assistant_models.errors import PlayerCommandFailed
@@ -51,11 +51,12 @@ def _status(zone: str, power: str, source: str, volume: str) -> str:
     )
 
 
-def _avr_1912(lines: str) -> httpx.MockTransport:
+def _avr_1912(lines: str, asked: list[str] | None = None) -> httpx.MockTransport:
     """
     Return an AVR-1912 on the network, with both zones on NET/USB.
 
     :param lines: The lines of the display on the network input, as XML.
+    :param asked: Collects the path of every request.
     """
     pages = {
         "formMainZone_MainZoneXml.xml": _status("MAIN ZONE", "ON", "NET/USB", "-40.0"),
@@ -65,6 +66,8 @@ def _avr_1912(lines: str) -> httpx.MockTransport:
     }
 
     def answer(request: httpx.Request) -> httpx.Response:
+        if asked is not None:
+            asked.append(request.url.raw_path.decode())
         page = pages.get(request.url.path.rsplit("/", 1)[-1])
         if request.method != "GET" or page is None:
             return httpx.Response(404)
@@ -88,6 +91,62 @@ async def test_an_empty_display_does_not_stop_the_update(lines: str) -> None:
     assert set(receiver.zones) == {ZONE_MAIN, ZONE_2}
     assert [zone.volume for zone in receiver.zones.values()] == [-40.0, -50.0]
     assert {zone.input_func for zone in receiver.zones.values()} == {"NET/USB"}
+
+
+async def test_a_poll_reads_no_page_twice() -> None:
+    """The network module of an older receiver is slow: a poll of both zones is four requests."""
+    asked: list[str] = []
+    transport = _avr_1912("<value>Now Playing</value>" * 9, asked)
+    async with httpx.AsyncClient(transport=transport) as client:
+        receiver = DenonReceiver(
+            HOST, logging.getLogger("test_denon_avr"), extra_zones=[ZONE_2], http_client=client
+        )
+        await receiver.async_setup()
+        polls = []
+        for _ in range(2):
+            asked.clear()
+            await receiver.async_update(settings=False)
+            polls.append(sorted(asked))
+
+    # the second poll asks again: a page is kept for one poll only
+    assert (
+        polls
+        == [
+            [
+                "/goform/formMainZone_MainZoneXml.xml",
+                "/goform/formMainZone_MainZoneXml.xml?ZoneName=Zone2",
+                "/goform/formMainZone_MainZoneXmlStatus.xml",
+                "/goform/formZone2_Zone2XmlStatus.xml",
+            ]
+        ]
+        * 2
+    )
+
+
+async def test_a_poll_sees_changes_of_an_older_receiver() -> None:
+    """Power, input and volume follow the receiver, with fewer requests as well."""
+    async with httpx.AsyncClient(transport=_avr_1912("")) as client:
+        receiver = DenonReceiver(
+            HOST, logging.getLogger("test_denon_avr"), extra_zones=[ZONE_2], http_client=client
+        )
+        await receiver.async_setup()
+        pages = {
+            "formMainZone_MainZoneXml.xml": _status("MAIN ZONE", "OFF", "BD", "-30.0"),
+            "formMainZone_MainZoneXmlStatus.xml": _status("MAIN ZONE", "OFF", "BD", "-30.0"),
+            "formZone2_Zone2XmlStatus.xml": _status("ZONE2", "ON", "TUNER", "-20.0"),
+        }
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=pages[request.url.path.rsplit("/", 1)[-1]])
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as changed:
+            receiver.avr.set_async_client_getter(lambda: changed)
+            await receiver.async_update(settings=False)
+
+    main, zone2 = receiver.zones.values()
+    assert (main.power, main.input_func, main.volume) == ("OFF", "BD", -30.0)
+    assert (zone2.power, zone2.input_func, zone2.volume) == ("ON", "TUNER", -20.0)
+    assert main.input_func_list == zone2.input_func_list == sorted(INPUTS)
 
 
 async def test_an_answer_the_library_stumbles_over_fails_no_command(scenario: Scenario) -> None:
@@ -190,6 +249,32 @@ async def test_a_renderer_that_stays_silent_leaves_the_zone_off(scenario: Scenar
     assert [name for name, _ in fakes[ZONE_2].commands] == ["async_power_on", "async_power_off"]
 
 
+async def test_a_failed_start_stops_the_renderer(scenario: Scenario) -> None:
+    """The renderer took the address of the stream but fails to play: it is not left with it."""
+    _, zone2, _, device = await _older_receiver(scenario)
+    device.async_play.side_effect = UpnpConnectionTimeoutError("no answer")
+    order: list[str] = []
+    device.async_update.side_effect = lambda: order.append("update")
+    device.async_stop.side_effect = lambda: order.append("stop")
+
+    with pytest.raises(PlayerCommandFailed, match="did not take the stream"):
+        await zone2.play_media(MagicMock())
+
+    device.async_set_transport_uri.assert_awaited_once()
+    assert order[-2:] == ["update", "stop"]
+    assert not zone2._streaming
+
+
+async def test_a_failed_start_is_reported_when_the_renderer_is_gone(scenario: Scenario) -> None:
+    """The renderer does not answer the clean-up either: the error of the start is shown."""
+    _, zone2, _, device = await _older_receiver(scenario)
+    device.async_play.side_effect = UpnpConnectionTimeoutError("no play")
+    device.async_stop.side_effect = UpnpConnectionTimeoutError("no stop")
+
+    with pytest.raises(PlayerCommandFailed, match="no play"):
+        await zone2.play_media(MagicMock())
+
+
 async def test_a_silent_renderer_switches_nothing_while_a_zone_is_on(scenario: Scenario) -> None:
     """The main zone is on, so the renderer is not asleep but broken: no zone is touched."""
     main, zone2, fakes, _device = await _older_receiver(scenario)
@@ -221,6 +306,77 @@ async def test_the_main_zone_goes_back_when_the_receiver_takes_it_along(
     assert fakes[ZONE_MAIN].power == ("ON" if was_on else "STANDBY")
     assert fakes[ZONE_MAIN].input_func == ("BD" if was_on else "NET/USB")
     assert _player(zone2).playback_state == PlaybackState.PLAYING
+
+
+async def _put_back(
+    scenario: Scenario,
+) -> tuple[DenonZonePlayer, dict[str, SimpleNamespace], SimpleNamespace]:
+    """Play in Zone 2, and let the main zone come on and be put back."""
+    _, zone2, fakes, device = await _older_receiver(scenario)
+    _takes_the_main_zone_along(device, fakes[ZONE_MAIN])
+    await scenario.play(_player(zone2).player_id)
+    device.current_track_uri = zone2._stream_url
+    await scenario.advance(4)
+    assert fakes[ZONE_MAIN].power == "STANDBY"
+    return zone2, fakes, device
+
+
+@pytest.mark.parametrize("polled", [False, True])
+async def test_a_main_zone_the_music_needs_stays_on(scenario: Scenario, polled: bool) -> None:
+    """Without the main zone the receiver drops the music: the next start leaves it on."""
+    zone2, fakes, device = await _put_back(scenario)
+    device.transport_state = TransportState.STOPPED
+    if polled:
+        await zone2.poll()
+
+    await zone2.play_media(MagicMock())
+    await scenario.advance(30)
+
+    assert zone2.receiver.needs_main_zone
+    assert fakes[ZONE_MAIN].power == "ON"
+
+
+async def test_a_skip_does_not_keep_the_main_zone_on(scenario: Scenario) -> None:
+    """The next start comes while the music still plays: it did not need the main zone."""
+    zone2, fakes, _device = await _put_back(scenario)
+
+    await zone2.play_media(MagicMock())
+    await scenario.advance(30)
+
+    assert not zone2.receiver.needs_main_zone
+    assert fakes[ZONE_MAIN].power == "STANDBY"
+
+
+async def test_music_the_user_stops_did_not_need_the_main_zone(scenario: Scenario) -> None:
+    """The user stops the music soon after the main zone was put back, and starts it again."""
+    zone2, _fakes, device = await _put_back(scenario)
+    await zone2.stop()
+    device.transport_state = TransportState.STOPPED
+
+    await zone2.play_media(MagicMock())
+
+    assert not zone2.receiver.needs_main_zone
+
+
+async def test_an_unreadable_title_does_not_lose_the_renderer(scenario: Scenario) -> None:
+    """The receiver returns the title in its own encoding: the zone goes on playing, then stops."""
+    main, zone2, _fakes, device = await _older_receiver(scenario)
+    await scenario.play(_player(zone2).player_id)
+    unreadable = UpnpCommunicationError("no UTF-8")
+    unreadable.__cause__ = UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "invalid")
+    device.async_update.side_effect = unreadable
+    device.current_track_uri = "http://elsewhere/before"
+    renderer = cast("Any", main.receiver.renderer)
+    renderer.forget.reset_mock()
+
+    device.transport_state = TransportState.PLAYING
+    await zone2.poll()
+    assert _player(zone2).playback_state == PlaybackState.PLAYING
+
+    device.transport_state = TransportState.STOPPED
+    await zone2.poll()
+    assert zone2._attr_playback_state == PlaybackState.IDLE
+    renderer.forget.assert_not_called()
 
 
 async def test_a_main_zone_in_the_group_stays_on(scenario: Scenario) -> None:

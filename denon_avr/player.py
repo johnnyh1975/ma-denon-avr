@@ -79,6 +79,7 @@ from .constants import (
     LEAVE_OFF,
     MAIN_ZONE_CHECK_DELAY,
     MAIN_ZONE_CHECKS,
+    MAIN_ZONE_NEEDED_WITHIN,
     NETWORK_INPUTS,
     OPT_BASS,
     OPT_BASS_SYNC,
@@ -121,7 +122,7 @@ from .constants import (
     ZONE_STREAM_INPUTS,
 )
 from .receiver import UNREACHABLE_ERRORS, db_from_level, level_from_db
-from .renderer import RENDERER_ERRORS
+from .renderer import RENDERER_ERRORS, is_unreadable
 
 if TYPE_CHECKING:
     from async_upnp_client.profiles.dlna import DmrDevice
@@ -134,6 +135,13 @@ if TYPE_CHECKING:
     from .receiver import DenonReceiver
 
 # the receiver's choices for the select options, as the denonavr library names them
+# the renderer still has the music, or is about to play it
+PLAYING_STATES = (
+    TransportState.PLAYING,
+    TransportState.TRANSITIONING,
+    TransportState.PAUSED_PLAYBACK,
+)
+
 DYNAMIC_VOLUME_CHOICES = ("Off", "Light", "Medium", "Heavy")
 REFERENCE_LEVEL_CHOICES = ("0dB", "+5dB", "+10dB", "+15dB")
 MULTI_EQ_CHOICES = ("Off", "Flat", "L/R Bypass", "Reference")
@@ -389,6 +397,8 @@ class DenonZonePlayer(PlayerProtocol):
         # stalls it, so Music Assistant stops it instead and resumes where it was
         self._attr_stops_on_pause = not is_main
         self._streaming = False
+        # when the main zone was last put back after this zone's music switched it on
+        self._put_back_at: float | None = None
         # the zones last shown synced to this player
         self._shown_members: list[str] = []
         # the zones grouped with this player in Music Assistant
@@ -761,6 +771,8 @@ class DenonZonePlayer(PlayerProtocol):
         those that still play the network, so music never ends a film in another zone.
         """
         self._keep_main_zone()
+        if not powered:
+            self._put_back_at = None
         if self.zone != ZONE_MAIN:
             await self._command(
                 "power on" if powered else "power off",
@@ -872,6 +884,10 @@ class DenonZonePlayer(PlayerProtocol):
         else:
             # the renderer first: nothing else is stopped or switched off if it does not answer
             device = await self._awake_renderer(self._answering_renderer)
+            if device.transport_state not in PLAYING_STATES:
+                # Music Assistant starts a stream again that the receiver dropped
+                self._music_ended()
+            self._put_back_at = None
             await self._stop_receiver_music()
             for zone, protocol in list(self.receiver.protocols.items()):
                 if zone not in (ZONE_MAIN, self.zone):
@@ -900,6 +916,7 @@ class DenonZonePlayer(PlayerProtocol):
             await device.async_wait_for_can_play(10)
             await device.async_play()
         except RENDERER_ERRORS as err:
+            await self._clear_renderer(device)
             self._forget_renderer()
             raise PlayerCommandFailed(
                 f"{self.display_name}: the receiver did not take the stream: {err}"
@@ -911,7 +928,7 @@ class DenonZonePlayer(PlayerProtocol):
         self._attr_elapsed_time = 0
         self._attr_elapsed_time_last_updated = time.time()
         self.update_state()
-        if self.receiver.before_avr_x and not main_heard:
+        if self.receiver.before_avr_x and not main_heard and not self.receiver.needs_main_zone:
             self._look_after_main_zone(main_was_on, main_input)
 
     async def play(self) -> None:
@@ -930,6 +947,7 @@ class DenonZonePlayer(PlayerProtocol):
 
     async def stop(self) -> None:
         """Stop the stream of a second zone; the zone keeps its power and input."""
+        self._put_back_at = None
         if self._streaming:
             with contextlib.suppress(PlayerCommandFailed):
                 await self._renderer_command("stop", "async_stop")
@@ -1636,7 +1654,9 @@ class DenonZonePlayer(PlayerProtocol):
         device = await self._renderer()
         try:
             await device.async_update()
-        except RENDERER_ERRORS:
+        except RENDERER_ERRORS as err:
+            if is_unreadable(err):
+                return device
             self._forget_renderer()
             device = await self._renderer()
         return device
@@ -1729,6 +1749,25 @@ class DenonZonePlayer(PlayerProtocol):
                 await self._command(f"select {source} in Main", main.async_set_input_func(source))
         except PlayerCommandFailed as err:
             self.logger.warning("%s", err)
+            return
+        self._put_back_at = time.monotonic()
+
+    def _music_ended(self) -> None:
+        """
+        Leave the main zone on from now on if the music ended because it was put back.
+
+        Receivers of 2011 are said to play AirPlay in Zone 2 only while the main zone plays it
+        too. Music Assistant starts a dropped stream again, and without this the main zone
+        would come on and be put back again and again.
+        """
+        put_back_at, self._put_back_at = self._put_back_at, None
+        if put_back_at is None or time.monotonic() - put_back_at > MAIN_ZONE_NEEDED_WITHIN:
+            return
+        self.receiver.needs_main_zone = True
+        self.logger.info(
+            "The music of %s ended without the main zone: the main zone stays on from now on",
+            self.display_name,
+        )
 
     async def _renderer_command(self, description: str, method: str) -> None:
         """
@@ -1744,6 +1783,20 @@ class DenonZonePlayer(PlayerProtocol):
             self._forget_renderer()
             raise PlayerCommandFailed(f"{self.display_name}: {description} failed: {err}") from err
 
+    async def _clear_renderer(self, device: DmrDevice) -> None:
+        """
+        Stop a renderer whose start failed: it may hold the stream, or still start it later.
+
+        The state is read first: the library sends no Stop while the last known state does
+        not allow one, and that state is from before the start.
+
+        :param device: The media renderer that did not take the stream.
+        """
+        with contextlib.suppress(*RENDERER_ERRORS):
+            await device.async_update()
+        with contextlib.suppress(*RENDERER_ERRORS):
+            await device.async_stop()
+
     def _forget_renderer(self) -> None:
         """Find the renderer again next time: its address or description may have changed."""
         if self.receiver.renderer is not None:
@@ -1755,18 +1808,28 @@ class DenonZonePlayer(PlayerProtocol):
             return
         try:
             device = await self.receiver.renderer.async_get_device()
-            await device.async_update()
         except RENDERER_ERRORS:
             self._forget_renderer()
             return
+        readable = True
+        try:
+            await device.async_update()
+        except RENDERER_ERRORS as err:
+            if not is_unreadable(err):
+                self._forget_renderer()
+                return
+            # the transport state is read first; what plays (the URL) is not known
+            self.logger.debug("%s: unreadable title: %s", self.display_name, err)
+            readable = False
         state = device.transport_state
         if not _plays_network(self.avr, self.receiver.zones[ZONE_MAIN]):
             # someone switched the zone to another input or off: the stream is not heard.
             # Any network input counts: the receiver may report the stream under another
             # name than the input selected for it (NET, Online Music for HEOS Music).
+            self._music_ended()
             self._end_stream()
             return
-        uri = device.current_track_uri
+        uri = device.current_track_uri if readable else None
         if self._stream_url and uri and not uri.startswith(self.mass.streams.base_url):
             # another controller (the HEOS app, Spotify Connect) took the renderer
             self.logger.debug("%s: another controller took the renderer", self.display_name)
@@ -1781,8 +1844,9 @@ class DenonZonePlayer(PlayerProtocol):
         elif state == TransportState.PAUSED_PLAYBACK:
             self._attr_playback_state = PlaybackState.PAUSED
         elif state in (TransportState.STOPPED, TransportState.NO_MEDIA_PRESENT):
+            self._music_ended()
             self._attr_playback_state = PlaybackState.IDLE
-        if device.media_position is not None:
+        if readable and device.media_position is not None:
             self._attr_elapsed_time = float(device.media_position)
             self._attr_elapsed_time_last_updated = time.time()
         self.update_state()
