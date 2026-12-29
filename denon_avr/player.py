@@ -1248,7 +1248,7 @@ class DenonZonePlayer(PlayerProtocol):
                 None if all(p is None for p in powers) else any(p == "ON" for p in powers)
             )
             self._attr_volume_level = self._shown_level(self._music_zones()[0])
-            self._attr_volume_muted = all(bool(zone.muted) for zone in zones)
+            self._attr_volume_muted = zones[0].muted
         else:
             self._attr_powered = None if avr.power is None else avr.power == "ON"
             self._attr_volume_level = self._shown_level(self.zone)

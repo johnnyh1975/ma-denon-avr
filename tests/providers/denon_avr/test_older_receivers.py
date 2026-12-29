@@ -27,6 +27,7 @@ from music_assistant.providers.denon_avr.constants import (
 )
 from music_assistant.providers.denon_avr.receiver import DenonReceiver
 
+from .recordings import network, recorded, with_values
 from .test_player import _fake_renderer, _player, _receiver_with_zones
 from .test_provider import _provider
 
@@ -34,51 +35,54 @@ if TYPE_CHECKING:
     from music_assistant.providers.denon_avr.player import DenonZonePlayer
     from tests.scenarios.harness import Scenario
 
-HOST = "192.168.1.60"
+HOST = "192.0.2.10"
+# the inputs of the stand-ins of test_player.py, which report no names of the user
 INPUTS = ["SOURCE", "TUNER", "NET/USB", "DVD", "BD"]
+# the inputs the recorded AVR-1912 shows (SourceDelete is USE), by the names its user gave them
+RECORDED_INPUTS = ["Chrome", "Chrome A", "Kodi", "NET/USB", "TUNER"]
 
 
-def _status(zone: str, power: str, source: str, volume: str) -> str:
-    """Return the status page of a zone of an AVR-1912."""
-    inputs = "".join(f"<value>{name}</value>" for name in INPUTS)
-    return (
-        f"<item><Zone><value>{zone}</value></Zone><Power><value>{power}</value></Power>"
-        f"<ZonePower><value>{power}</value></ZonePower><InputFuncList>{inputs}</InputFuncList>"
-        f"<RenameSource>{inputs}</RenameSource>"
-        f"<InputFuncSelect><value>{source}</value></InputFuncSelect>"
-        f"<MasterVolume><value>{volume}</value></MasterVolume><Mute><value>off</value></Mute>"
-        "</item>"
-    )
+def _pages(main: tuple[str, str, str], zone2: tuple[str, str, str]) -> dict[str, str]:
+    """
+    Return the status pages of the recorded AVR-1912, with its zones in another state.
+
+    Zone 2 is not recorded: its page is the one of the main zone with other values.
+
+    :param main: The power, the input and the volume of the main zone.
+    :param zone2: The same for Zone 2.
+    """
+
+    def page(name: str, state: tuple[str, str, str]) -> str:
+        power, source, volume = state
+        return with_values(
+            recorded(f"AVR-1912-{name}"), Power=power, InputFuncSelect=source, MasterVolume=volume
+        )
+
+    return {
+        "formMainZone_MainZoneXml": page("formMainZone_MainZoneXml", main),
+        "formMainZone_MainZoneXmlStatus": page("formMainZone_MainZoneXmlStatus", main),
+        "formZone2_Zone2XmlStatus": page("formMainZone_MainZoneXmlStatus", zone2),
+    }
 
 
-def _avr_1912(lines: str, asked: list[str] | None = None) -> httpx.MockTransport:
+def _avr_1912(lines: str | None = None, asked: list[str] | None = None) -> httpx.MockTransport:
     """
     Return an AVR-1912 on the network, with both zones on NET/USB.
 
-    :param lines: The lines of the display on the network input, as XML.
+    :param lines: What the display shows on the network input, as XML; None as recorded.
     :param asked: Collects the path of every request.
     """
-    pages = {
-        "formMainZone_MainZoneXml.xml": _status("MAIN ZONE", "ON", "NET/USB", "-40.0"),
-        "formMainZone_MainZoneXmlStatus.xml": _status("MAIN ZONE", "ON", "NET/USB", "-40.0"),
-        "formZone2_Zone2XmlStatus.xml": _status("ZONE2", "ON", "NET/USB", "-50.0"),
-        "formNetAudio_StatusXml.xml": f"<item><szLine>{lines}</szLine></item>",
-    }
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        if asked is not None:
-            asked.append(request.url.raw_path.decode())
-        page = pages.get(request.url.path.rsplit("/", 1)[-1])
-        if request.method != "GET" or page is None:
-            return httpx.Response(404)
-        return httpx.Response(200, text=page)
-
-    return httpx.MockTransport(answer)
+    pages = _pages(("ON", "NET/USB", "-40.0"), ("ON", "NET/USB", "-50.0"))
+    if lines is not None:
+        display = recorded("AVR-1912-formNetAudio_StatusXml")
+        start, end = display.index("<szLine>") + len("<szLine>"), display.index("</szLine>")
+        pages["formNetAudio_StatusXml"] = display[:start] + lines + display[end:]
+    return network("AVR-1912", pages, asked)
 
 
-@pytest.mark.parametrize("lines", ["<value></value>" * 9, "", "<value>Now Playing</value>" * 9])
-async def test_an_empty_display_does_not_stop_the_update(lines: str) -> None:
-    """The network input shows nothing: power, input and volume of both zones are still read."""
+@pytest.mark.parametrize("lines", ["<value></value>" * 9, "", None])
+async def test_an_empty_display_does_not_stop_the_update(lines: str | None) -> None:
+    """The network input shows nothing, or its menu as recorded: power, input and volume of both zones are still read."""
     async with httpx.AsyncClient(transport=_avr_1912(lines)) as client:
         receiver = DenonReceiver(
             HOST, logging.getLogger("test_denon_avr"), extra_zones=[ZONE_2], http_client=client
@@ -96,7 +100,7 @@ async def test_an_empty_display_does_not_stop_the_update(lines: str) -> None:
 async def test_a_poll_reads_no_page_twice() -> None:
     """The network module of an older receiver is slow: a poll of both zones is four requests."""
     asked: list[str] = []
-    transport = _avr_1912("<value>Now Playing</value>" * 9, asked)
+    transport = _avr_1912(asked=asked)
     async with httpx.AsyncClient(transport=transport) as client:
         receiver = DenonReceiver(
             HOST, logging.getLogger("test_denon_avr"), extra_zones=[ZONE_2], http_client=client
@@ -125,28 +129,20 @@ async def test_a_poll_reads_no_page_twice() -> None:
 
 async def test_a_poll_sees_changes_of_an_older_receiver() -> None:
     """Power, input and volume follow the receiver, with fewer requests as well."""
-    async with httpx.AsyncClient(transport=_avr_1912("")) as client:
+    async with httpx.AsyncClient(transport=_avr_1912()) as client:
         receiver = DenonReceiver(
             HOST, logging.getLogger("test_denon_avr"), extra_zones=[ZONE_2], http_client=client
         )
         await receiver.async_setup()
-        pages = {
-            "formMainZone_MainZoneXml.xml": _status("MAIN ZONE", "OFF", "BD", "-30.0"),
-            "formMainZone_MainZoneXmlStatus.xml": _status("MAIN ZONE", "OFF", "BD", "-30.0"),
-            "formZone2_Zone2XmlStatus.xml": _status("ZONE2", "ON", "TUNER", "-20.0"),
-        }
-
-        def answer(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, text=pages[request.url.path.rsplit("/", 1)[-1]])
-
-        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as changed:
+        pages = _pages(("OFF", "BD", "-30.0"), ("ON", "TUNER", "-20.0"))
+        async with httpx.AsyncClient(transport=network("AVR-1912", pages)) as changed:
             receiver.avr.set_async_client_getter(lambda: changed)
             await receiver.async_update(settings=False)
 
     main, zone2 = receiver.zones.values()
-    assert (main.power, main.input_func, main.volume) == ("OFF", "BD", -30.0)
+    assert (main.power, main.input_func, main.volume) == ("OFF", "Kodi", -30.0)
     assert (zone2.power, zone2.input_func, zone2.volume) == ("ON", "TUNER", -20.0)
-    assert main.input_func_list == zone2.input_func_list == sorted(INPUTS)
+    assert main.input_func_list == zone2.input_func_list == RECORDED_INPUTS
 
 
 async def test_an_answer_the_library_stumbles_over_fails_no_command(scenario: Scenario) -> None:
