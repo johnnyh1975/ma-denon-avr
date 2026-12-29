@@ -124,7 +124,8 @@ Tested on an AVR-X2600H (with HEOS) and an AVR-X2000 (without HEOS). Questions a
 
 ## Develop
 
-How the provider fits into Music Assistant is in [its README](denon_avr/README.md).
+How it is built, with a diagram, is in [ARCHITECTURE.md](ARCHITECTURE.md); how it behaves in detail is in
+[the provider's README](denon_avr/README.md).
 
 | Path | What |
 |---|---|
@@ -135,51 +136,16 @@ How the provider fits into Music Assistant is in [its README](denon_avr/README.m
 | `scripts/link_into_ma.sh` | copies (or symlinks) provider and tests into a server checkout |
 | `scripts/run_test_server.sh` | starts a test server with the provider, for a test at the receivers |
 
-The tests use the scenario harness of the server's own test suite, so they run inside a checkout of
-[music-assistant/server](https://github.com/music-assistant/server):
-
-```bash
-git clone https://github.com/music-assistant/server.git ma-server
-git -C ma-server checkout "$(cat MA_SERVER_REF)"
-scripts/link_into_ma.sh ma-server --symlink
-cd ma-server && scripts/setup.sh && source .venv/bin/activate
-pytest tests/providers/denon_avr
-```
-
-CI also runs the checks of the community catalog on every push, and once a week against the
-server's dev branch. CodeQL scans the provider and the workflows; Dependabot keeps the pinned
-actions current.
-
-### Release
-
-1. Commit `release-notes/vX.Y.Z.md`: its text becomes the release body, which the marketplace
-   shows as "What's new".
-2. Actions tab → **Release** → **Run workflow** → enter the tag (`v0.1.0`). The workflow checks the
-   tag, runs the full CI (catalog checks included) as a gate, and creates the release and its tag
-   on the tested commit. A tag such as `v0.2.0b1` becomes a pre-release, which the catalog does
-   not offer.
-
-### Try it on real receivers
-
-`scripts/run_test_server.sh` sets up its own server copy and data folder (beside an existing Music
-Assistant, which it does not touch) and loads the provider straight from this repository. It needs
-only curl: uv, Python 3.14, the AirPlay sender and, on macOS, FFmpeg are fetched into the test
-folder. No Homebrew, git or admin rights.
-
-```bash
-bash scripts/run_test_server.sh     # server in ~/ma-denon-test
-```
-
-Open `http://localhost:8095`, finish the setup, and add "Denon & Marantz AVR" (and AirPlay, HEOS)
-under Settings, Providers.
+How to contribute, run the tests, try it on a receiver and release it is in [CONTRIBUTING.md](CONTRIBUTING.md),
+the rules are in [AGENTS.md](AGENTS.md).
 
 ## Library
 
 Receiver communication uses [denonavr](https://github.com/ol-iver/denonavr) (MIT), the library Home
-Assistant's own Denon integration uses. Version 1.3.3 ships in `denon_avr/_vendor/` with one change
-(`ifaddr` instead of `netifaces`, as in denonavr's pull request 412), because `netifaces` has no
-wheels for Python 3.14. Once a denonavr release has that change, the provider uses the package
-again; `denon_avr/_vendor/README.md` says how.
+Assistant's own Denon integration uses. Version 1.3.3 ships in `denon_avr/_vendor/` with two changes:
+`ifaddr` instead of `netifaces`, which has no wheels for Python 3.14 (denonavr's pull request 412),
+and one line for an empty status line of older receivers (pull request 451). Once a denonavr release
+has both, the provider uses the package again; `denon_avr/_vendor/README.md` says how.
 
 ## Licence
 
