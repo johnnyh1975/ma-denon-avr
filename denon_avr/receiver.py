@@ -13,13 +13,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import re
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ._vendor.denonavr import DenonAVR
 from ._vendor.denonavr.exceptions import AvrNetworkError, AvrTimoutError, DenonAvrError
-from .constants import EXTRA_ZONES, SETTINGS_POLL_EVERY, WAKING_TIME, ZONE_2, ZONE_3, ZONE_MAIN
+from .constants import (
+    AIRPLAY_AFTER_START_UP,
+    AIRPLAY_NEEDS_MAIN_ZONE,
+    EXTRA_ZONES,
+    SETTINGS_POLL_EVERY,
+    WAKING_TIME,
+    ZONE_2,
+    ZONE_3,
+    ZONE_MAIN,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterable
@@ -143,11 +154,26 @@ class DenonReceiver:
         return getattr(self.avr, "receiver_type", None) == "avr"
 
     @property
+    def airplay_needs_main_zone(self) -> bool:
+        """Return whether the main zone plays along with AirPlay in another zone."""
+        return self.before_avr_x and self._model_number in AIRPLAY_NEEDS_MAIN_ZONE
+
+    @property
+    def airplay_after_start_up(self) -> bool:
+        """Return whether AirPlay has to wait until the receiver has started up."""
+        return self.before_avr_x and self._model_number in AIRPLAY_AFTER_START_UP
+
+    @property
+    def awake_for(self) -> float:
+        """Return for how many seconds a zone has been on: 0 with every zone off, inf if unknown."""
+        if not self._awake:
+            return 0.0
+        return math.inf if self._awake_since is None else time.monotonic() - self._awake_since
+
+    @property
     def waking(self) -> bool:
         """Return whether every zone is off, or the first one came on only just now."""
-        if not self._awake:
-            return True
-        return self._awake_since is not None and time.monotonic() - self._awake_since < WAKING_TIME
+        return self.awake_for < WAKING_TIME
 
     @property
     def serial_number(self) -> str | None:
@@ -282,6 +308,12 @@ class DenonReceiver:
                 self._listeners[zone].remove(listener)
 
         return remove
+
+    @property
+    def _model_number(self) -> str | None:
+        """Return the number in the name of the model, such as 1912 for AVR-1912."""
+        number = re.search(r"\d+", self.model)
+        return number[0] if number else None
 
     async def _async_update_zones(self) -> None:
         """

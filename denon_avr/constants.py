@@ -97,6 +97,16 @@ MAIN_ZONE_CHECKS: Final = 3
 MAIN_ZONE_CHECK_DELAY: Final = 3
 # music that ends this soon (in seconds) after the main zone was put back ended because of it
 MAIN_ZONE_NEEDED_WITHIN: Final = 15
+# these receivers play AirPlay in another zone only while the main zone plays it too, says an
+# owners' FAQ (avsforum.com, thread 1550945); an AVR-1912 switches its main zone on for it
+AIRPLAY_NEEDS_MAIN_ZONE: Final = ("1912", "2112", "2312", "3311", "3312", "4311", "991")
+# AirPlay that starts while these receivers still start up can hang: an AVR-1912 took it 2
+# seconds after it was switched on, left it 6 seconds later, and then refused every sender
+# (RTSP 453) until it was cut from the mains (issue 19)
+AIRPLAY_AFTER_START_UP: Final = ("1912",)
+# how long the receiver is given, in seconds after its first zone came on; an estimate: a start
+# after 24 worked
+AIRPLAY_START_UP_TIME: Final = 20
 
 # inputs over which a stream arrives from the network: Music Assistant's own audio paths
 # (AirPlay, DLNA, Sendspin via AirPlay) land on one of these, so they are no foreign source.
