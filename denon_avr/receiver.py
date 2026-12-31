@@ -164,12 +164,6 @@ class DenonReceiver:
         return self.before_avr_x and self._model_number in AIRPLAY_AFTER_START_UP
 
     @property
-    def _model_number(self) -> str | None:
-        """Return the number in the name of the model, such as 1912 for AVR-1912."""
-        number = re.search(r"\d+", self.model)
-        return number[0] if number else None
-
-    @property
     def awake_for(self) -> float:
         """Return for how many seconds a zone has been on: 0 with every zone off, inf if unknown."""
         if not self._awake:
@@ -314,6 +308,12 @@ class DenonReceiver:
                 self._listeners[zone].remove(listener)
 
         return remove
+
+    @property
+    def _model_number(self) -> str | None:
+        """Return the number in the name of the model, such as 1912 for AVR-1912."""
+        number = re.search(r"\d+", self.model)
+        return number[0] if number else None
 
     async def _async_update_zones(self) -> None:
         """
