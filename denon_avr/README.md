@@ -45,14 +45,17 @@ alike:
   playback a second zone is also switched to its network input (HEOS Music, Online Music or NET).
   Off switches it off only while it still plays the network, so music never ends a film.
   - Receivers of 2011 (`AIRPLAY_NEEDS_MAIN_ZONE`) play AirPlay in another zone only while the main
-    zone is on and plays it too, says an owners' FAQ (avsforum.com, thread 1550945). An AVR-1912 did
-    not answer AirPlay for the first 11 seconds after Zone 2 alone was switched on; the next try, 24
-    seconds after, played in both zones. So a main zone that is off is switched on first, and
-    playback starts 20 seconds later (`AIRPLAY_MAIN_ZONE_DELAY`). Off then switches both off. This
-    is not tested on a receiver yet.
+    zone plays it too, says an owners' FAQ (avsforum.com, thread 1550945). An AVR-1912 switches its
+    main zone on for it by itself. Off then switches that zone off as well, if it was off before the
+    music and still plays the network.
+  - An AVR-1912 (`AIRPLAY_AFTER_START_UP`) gets 20 seconds to start up before AirPlay starts. With
+    AirPlay 2 seconds after it was switched on, it took the stream, left it after 6 seconds
+    (`device-prevent-playback=1`) and then answered every sender with RTSP 453 until it was cut from
+    the mains. The same start worked another time, so this does not always happen. Why the receiver
+    leaves the stream is not known; the 20 seconds are an estimate.
 - **Volume** and **mute** follow the chosen zone, not the main zone that AirPlay would set.
 - Changing the choice while music plays moves the music: the new zone starts it, the old one
-  stops it if it still plays the network. On receivers of 2011 the main zone stays on, as above.
+  stops it if it still plays the network. On receivers of 2011 the main zone stays on, as it plays along there.
 
 A zone's own player can also play by itself: it switches the zone on and to its network input and
 sends the stream to the receiver's UPnP media renderer (`renderer.py`, found through the DLNA

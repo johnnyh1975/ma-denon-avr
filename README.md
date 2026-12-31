@@ -108,11 +108,12 @@ zone):
   input and does not say which is which. A zone that starts music of its own switches the other
   zones on that input off (or as set above), whoever plays there.
 - Receivers of 2011 (AVR-1912, AVR-2112CI, AVR-2312CI, AVR-3312CI, and AVR-3311CI, AVR-4311CI)
-  play AirPlay in Zone 2 only while the main zone is on and plays it too,
+  play AirPlay in Zone 2 only while the main zone plays it too,
   [an owners' FAQ](https://www.avsforum.com/threads/denon-2011-and-2012-avr-faq-setup-and-troubleshooting-guide.1550945/)
-  says. With **Music plays in** set to Zone 2, the provider switches the main zone on for the music,
-  and off again with it. The music then starts about 20 seconds later. Mute the main zone to hear
-  Zone 2 alone.
+  says. An AVR-1912 switches its main zone on for it: mute the main zone to hear Zone 2 alone.
+- An AVR-1912 can hang when AirPlay starts while it still starts up: it then refuses every AirPlay
+  sender until it is cut from the mains for a few minutes. From standby, music starts about 20
+  seconds later there, to avoid this.
 - An announcement to Zone 2 or Zone 3 while another zone plays music from Music Assistant is
   refused: it would take the receiver's one network stream. Announce on the receiver's player: the
   music pauses for it and goes on afterwards.
