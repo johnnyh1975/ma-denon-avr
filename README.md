@@ -111,6 +111,8 @@ zone):
   play AirPlay in Zone 2 only while the main zone plays it too,
   [an owners' FAQ](https://www.avsforum.com/threads/denon-2011-and-2012-avr-faq-setup-and-troubleshooting-guide.1550945/)
   says. An AVR-1912 switches its main zone on for it: mute the main zone to hear Zone 2 alone.
+  If the main zone plays the TV, it changes to the network input and the TV sound stops. Off in
+  Music Assistant gives the main zone its input back.
 - An AVR-1912 can hang when AirPlay starts while it still starts up: it then refuses every AirPlay
   sender until it is cut from the mains for a few minutes. From standby, music starts about 20
   seconds later there, to avoid this.

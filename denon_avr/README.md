@@ -47,12 +47,15 @@ alike:
   - Receivers of 2011 (`AIRPLAY_NEEDS_MAIN_ZONE`) play AirPlay in another zone only while the main
     zone plays it too, says an owners' FAQ (avsforum.com, thread 1550945). An AVR-1912 switches its
     main zone on for it by itself. Off then switches that zone off as well, if it was off before the
-    music and still plays the network.
+    music and still plays the network. If it was on another input, such as the TV, off switches it
+    back there, unless it was switched meanwhile. Only off does this: when the music just stops, the
+    main zone stays on the network input.
   - An AVR-1912 (`AIRPLAY_AFTER_START_UP`) gets 20 seconds to start up before AirPlay starts. With
     AirPlay 2 seconds after it was switched on, it took the stream, left it after 6 seconds
     (`device-prevent-playback=1`) and then answered every sender with RTSP 453 until it was cut from
     the mains. The same start worked another time, so this does not always happen. Why the receiver
-    leaves the stream is not known; the 20 seconds are an estimate.
+    leaves the stream is not known; the 20 seconds are an estimate. With them, six starts of six
+    worked there.
 - **Volume** and **mute** follow the chosen zone, not the main zone that AirPlay would set.
 - Changing the choice while music plays moves the music: the new zone starts it, the old one
   stops it if it still plays the network. On receivers of 2011 the main zone stays on, as it plays along there.
