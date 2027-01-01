@@ -573,6 +573,54 @@ async def test_a_main_zone_that_was_on_before_the_music_stays_on(scenario: Scena
     assert fakes[ZONE_MAIN].power == "ON"
 
 
+@pytest.mark.parametrize("meanwhile", [None, "DVD", "off"])
+async def test_the_main_zone_goes_back_to_its_input_after_the_music(
+    scenario: Scenario, meanwhile: str | None
+) -> None:
+    """
+    Off gives the main zone its film back, unless the user switched it during the music.
+
+    An AVR-1912 takes its main zone from the TV to the network for AirPlay in Zone 2, and
+    left it there (issue 19, 31.12.2026).
+    """
+    main, fakes = await _airplay_receiver(scenario, ZONE_2)
+    film = fakes[ZONE_MAIN]
+    film.power = "ON"
+    await _start_awaited(scenario, main)
+    _comes_on(film)
+    if meanwhile:
+        await main.receiver.async_update(settings=False)
+        main.refresh()
+        if meanwhile == "off":
+            film.power = "STANDBY"
+        else:
+            film.input_func = meanwhile
+        await main.receiver.async_update(settings=False)
+        main.refresh()
+        # on the network again, by the user's own choice
+        _comes_on(film)
+
+    await scenario.mass.players.cmd_power(_player(main).player_id, False)
+    await scenario.idle()
+
+    assert fakes[ZONE_2].power == "STANDBY"
+    assert (film.power, film.input_func) == ("ON", "NET/USB" if meanwhile else "BD")
+
+
+async def test_the_next_album_does_not_forget_the_film(scenario: Scenario) -> None:
+    """Music started again while the main zone plays along: off still gives the film back."""
+    main, fakes = await _airplay_receiver(scenario, ZONE_2)
+    fakes[ZONE_MAIN].power = "ON"
+    await _start_awaited(scenario, main)
+    _comes_on(fakes[ZONE_MAIN])
+    await _start_awaited(scenario, main)
+
+    await scenario.mass.players.cmd_power(_player(main).player_id, False)
+    await scenario.idle()
+
+    assert fakes[ZONE_MAIN].input_func == "BD"
+
+
 async def test_music_that_moves_to_zone_2_keeps_the_main_zone_on(scenario: Scenario) -> None:
     """The main zone plays over AirPlay: with Zone 2 chosen it stays on, or the music would end."""
     main, _, fakes, _ = await _older_receiver(scenario)
