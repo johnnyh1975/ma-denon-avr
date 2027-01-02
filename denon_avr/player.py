@@ -96,6 +96,8 @@ from .constants import (
     OPT_HDMI_OUTPUT,
     OPT_LFE,
     OPT_LOUDNESS_MANAGEMENT,
+    OPT_MAIN_ZONE_POWER,
+    OPT_MAIN_ZONE_VOLUME,
     OPT_MULTI_EQ,
     OPT_MUSIC_ZONE,
     OPT_NEURAL_X,
@@ -813,14 +815,7 @@ class DenonZonePlayer(PlayerProtocol):
         On the main player the volume follows the zone the music plays in.
         """
         zone = self._music_zones()[0] if self.zone == ZONE_MAIN else self.zone
-        avr = self.receiver.zones[zone]
-        volume_db = db_from_level(volume_level, self._volume_max_db())
-        if zone != ZONE_MAIN or self.receiver.telnet_connected:
-            # Zone 2 and 3 take whole dB only and ignore a half step without a word; over
-            # telnet the library cuts the half step off
-            volume_db = float(round(volume_db))
-        self.receiver.volumes_sent[zone] = (volume_level, volume_db, self._volume_max_db())
-        await self._command(f"volume {zone}", avr.async_set_volume(volume_db))
+        await self._set_zone_volume(zone, volume_level)
 
     async def volume_mute(self, muted: bool) -> None:
         """Mute or unmute the zone; on the main player the zone the music plays in."""
@@ -867,6 +862,14 @@ class DenonZonePlayer(PlayerProtocol):
                 command = avr.async_dimmer(cast("Any", option_value))
             case "eco_mode":
                 command = avr.async_eco_mode(cast("Any", option_value))
+            case "main_zone_power":
+                # the user's own choice: off gives the zone nothing back after this
+                self._keep_main_zone()
+                self._main_zone_along, self._main_zone_input = False, None
+                command = avr.async_power_on() if option_value else avr.async_power_off()
+            case "main_zone_volume":
+                await self._set_zone_volume(ZONE_MAIN, int(cast("int", option_value)))
+                return
             case "sleep":
                 minutes = int(cast("int", option_value))
                 command = avr.async_sleep("OFF" if minutes <= 0 else min(minutes, 119))
@@ -1437,6 +1440,8 @@ class DenonZonePlayer(PlayerProtocol):
                     ],
                 )
             )
+            if choice != ZONE_MAIN:
+                options += self._main_zone_options()
         if avr.support_tone_control and avr.bass is not None and avr.treble is not None:
             options.append(
                 PlayerOption(
@@ -1499,6 +1504,36 @@ class DenonZonePlayer(PlayerProtocol):
                 )
             )
         options += self._receiver_setting_options()
+        for option in options:
+            # the server translates the names only for an option that says whose texts they are
+            option.translation_owner = self.translation_owner
+        return options
+
+    def _main_zone_options(self) -> list[PlayerOption]:
+        """Return power and volume of the main zone, while the player has those of another zone."""
+        if self.avr.power is None:
+            return []
+        options = [
+            PlayerOption(
+                key=OPT_MAIN_ZONE_POWER,
+                name="Main zone on",
+                type=PlayerOptionType.BOOLEAN,
+                value=self.avr.power == "ON",
+            )
+        ]
+        level = self._shown_level(ZONE_MAIN)
+        if self.avr.power == "ON" and level is not None:
+            options.append(
+                PlayerOption(
+                    key=OPT_MAIN_ZONE_VOLUME,
+                    name="Main zone volume",
+                    type=PlayerOptionType.INTEGER,
+                    value=level,
+                    min_value=0,
+                    max_value=100,
+                    step=1,
+                )
+            )
         return options
 
     def _receiver_setting_options(self) -> list[PlayerOption]:
@@ -1563,6 +1598,22 @@ class DenonZonePlayer(PlayerProtocol):
                     )
                 )
         return options
+
+    async def _set_zone_volume(self, zone: str, volume_level: int) -> None:
+        """
+        Set the volume of a zone.
+
+        :param zone: The zone.
+        :param volume_level: Music Assistant's level, 0..100.
+        """
+        avr = self.receiver.zones[zone]
+        volume_db = db_from_level(volume_level, self._volume_max_db())
+        if zone != ZONE_MAIN or self.receiver.telnet_connected:
+            # Zone 2 and 3 take whole dB only and ignore a half step without a word; over
+            # telnet the library cuts the half step off
+            volume_db = float(round(volume_db))
+        self.receiver.volumes_sent[zone] = (volume_level, volume_db, self._volume_max_db())
+        await self._command(f"volume {zone}", avr.async_set_volume(volume_db))
 
     async def _command(self, description: str, command: Any) -> None:
         """
