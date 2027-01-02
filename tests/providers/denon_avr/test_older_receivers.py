@@ -447,6 +447,40 @@ async def test_the_main_zone_is_left_alone_when_zones_are_not_switched(
     assert fakes[ZONE_MAIN].power == "ON"
 
 
+@pytest.mark.parametrize("off", ["zone 2", "main"])
+@pytest.mark.parametrize("was_on", [False, True])
+async def test_an_avr_1912_keeps_the_main_zone_while_zone_2_plays(
+    scenario: Scenario, was_on: bool, off: str
+) -> None:
+    """
+    The main zone stays on the music, not in the group, and is as before after off.
+
+    An AVR-1912 dropped the music a second after its main zone was put back. Kept on, the
+    main zone went off with the music although it had played the TV (issue 19, 1.1.2027).
+    """
+    main, zone2, fakes, device = await _older_receiver(scenario)
+    fakes[ZONE_MAIN].model_name = "AVR-1912"
+    fakes[ZONE_MAIN].power = "ON" if was_on else "STANDBY"
+    await main.set_option(OPT_MUSIC_ZONE, ZONE_2)
+    _takes_the_main_zone_along(device, fakes[ZONE_MAIN])
+
+    # the second start must not take the network input for what the main zone was on before
+    for _ in range(2):
+        await scenario.play(_player(zone2).player_id)
+        device.current_track_uri = zone2._stream_url
+        await scenario.advance(30)
+    assert (fakes[ZONE_MAIN].power, fakes[ZONE_MAIN].input_func) == ("ON", "NET/USB")
+    assert zone2.group_members == []
+
+    player = _player(zone2) if off == "zone 2" else _player(main)
+    await scenario.mass.players.cmd_power(player.player_id, False)
+    await scenario.advance(10)
+
+    assert fakes[ZONE_2].power == "STANDBY"
+    assert fakes[ZONE_MAIN].power == ("ON" if was_on else "STANDBY")
+    assert fakes[ZONE_MAIN].input_func == ("BD" if was_on else "NET/USB")
+
+
 # --- AirPlay on the models of 2011 ---
 
 

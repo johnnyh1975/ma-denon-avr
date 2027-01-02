@@ -100,6 +100,9 @@ MAIN_ZONE_NEEDED_WITHIN: Final = 15
 # these receivers play AirPlay in another zone only while the main zone plays it too, says an
 # owners' FAQ (avsforum.com, thread 1550945); an AVR-1912 switches its main zone on for it
 AIRPLAY_NEEDS_MAIN_ZONE: Final = ("1912", "2112", "2312", "3311", "3312", "4311", "991")
+# these receivers play the stream of their media renderer in Zone 2 only along with the main
+# zone: an AVR-1912 dropped it a second after the main zone was put back (issue 19)
+RENDERER_NEEDS_MAIN_ZONE: Final = ("1912",)
 # AirPlay that starts while these receivers still start up can hang: an AVR-1912 took it 2
 # seconds after it was switched on, left it 6 seconds later, and then refused every sender
 # (RTSP 453) until it was cut from the mains (issue 19)
