@@ -11,6 +11,8 @@ DLNA renderer (or a Sendspin bridge on AirPlay).
 - **Music plays in**: an option of the receiver's player. Choose the main zone, Zone 2 or Zone 3;
   power, volume and mute follow that zone. Music can play in Zone 2 while the TV keeps playing in
   the main zone, and the volume slider sets Zone 2, not the main zone that AirPlay would set.
+  The main zone keeps a power switch and a volume of its own in the player's options
+  ([how to set this up](#tv-in-the-main-zone-synced-music-in-zone-2)).
 - **Zones play together as groups**: group Zone 2 with the receiver's player to hear the same
   music there, ungroup it to stop. The receiver has one network stream, so the zones share it; the
   last player to start wins it.
@@ -64,6 +66,32 @@ To use this provider's player instead, open the settings of the greyed-out playe
 over from the HEOS player**: the receiver's AirPlay and DLNA output move to this player and the
 HEOS player is switched off. Automations that use the HEOS player need the new player then. Switch
 the HEOS player on again in its settings if you use HEOS groups; it stays on then.
+
+## TV in the main zone, synced music in Zone 2
+
+The TV plays in the living room, and the speakers on Zone 2 play the same music as the other rooms,
+in step with AirPlay or Sendspin players. AirPlay belongs to the receiver's own player, so use that
+one, not the player of Zone 2:
+
+1. Open the options of the receiver's player and set **Music plays in** to **Zone 2**. Power, volume
+   and mute of this player are those of Zone 2 from now on.
+2. Group this player with the others, or add it to a sync group.
+3. If its name is misleading now, rename it in its settings, for example to "Patio".
+
+The main zone stays on the TV. Its power and volume are in the same options then: **Main zone on** and
+**Main zone volume**. To hear the music there too, switch the receiver to its network input (for
+example HEOS Music), on the receiver or with its remote.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-zone-options-dark.png">
+  <img src="docs/images/main-zone-options-light.png" width="390" alt="The options of the receiver's player with Music plays in set to Zone 2: Main zone on and Main zone volume">
+</picture>
+
+The player of Zone 2 is for music in Zone 2 alone. It plays over the receiver's media renderer, which
+cannot play in step with other rooms. The receiver takes one stream at a time, so the two players
+cannot play different music.
+
+Receivers of 2011 cannot do this: they play AirPlay in Zone 2 only together with the main zone.
 
 ## Settings
 

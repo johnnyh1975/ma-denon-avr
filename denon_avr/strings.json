@@ -74,6 +74,12 @@
         "zone3": "Zone 3"
       }
     },
+    "main_zone_power": {
+      "name": "Main zone on"
+    },
+    "main_zone_volume": {
+      "name": "Main zone volume"
+    },
     "tone_control": {
       "name": "Tone control"
     },

@@ -43,6 +43,7 @@ def _provider(**config: Any) -> tuple[DenonAvrProvider, MagicMock]:
     provider = DenonAvrProvider.__new__(DenonAvrProvider)
     provider.mass = mass
     provider.logger = logging.getLogger("test_denon_avr")
+    provider.manifest = MagicMock(domain="denon_avr")
     provider.config = MagicMock()
     provider.config.get_value = lambda key, default=None: values.get(key, default)
     provider._receivers = {}

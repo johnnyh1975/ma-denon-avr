@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from music_assistant_models.errors import PlayerCommandFailed
+from music_assistant_models.translations import TRANSLATION_RESOLVER
 
 from music_assistant.providers.denon_avr.constants import (
     CONF_SWITCH_ZONES,
@@ -21,6 +22,9 @@ from music_assistant.providers.denon_avr.constants import (
     OPT_DIRAC_FILTER,
     OPT_HDMI_OUTPUT,
     OPT_LFE,
+    OPT_MAIN_ZONE_POWER,
+    OPT_MAIN_ZONE_VOLUME,
+    OPT_MUSIC_ZONE,
     OPT_SPEAKER_PRESET,
     OPT_SUBWOOFER,
     ZONE_2,
@@ -156,3 +160,58 @@ async def test_switching_zones_is_offered_with_more_zones(scenario: Scenario) ->
     assert CONF_SWITCH_ZONES not in {
         entry.key for entry in await extra[ZONE_2].get_config_entries()
     }
+
+
+async def test_the_main_zone_has_controls_while_the_music_plays_elsewhere(
+    scenario: Scenario,
+) -> None:
+    """The player's power and volume are those of Zone 2: the main zone's own are options."""
+    main, _, fakes = await _receiver_with_zones(scenario, ZONE_2)
+    tv = fakes[ZONE_MAIN]
+    tv.power, tv.volume = "ON", -40.0
+    main.refresh()
+    assert not {OPT_MAIN_ZONE_POWER, OPT_MAIN_ZONE_VOLUME} & set(_options(main))
+
+    await main.set_option(OPT_MUSIC_ZONE, ZONE_2)
+    options = _options(main)
+    assert options[OPT_MAIN_ZONE_POWER].value is True
+    assert options[OPT_MAIN_ZONE_VOLUME].value == 50
+
+    zone_2_volume = fakes[ZONE_2].volume
+    await main.set_option(OPT_MAIN_ZONE_VOLUME, 60)
+    assert tv.volume == pytest.approx(-32)
+    assert fakes[ZONE_2].volume == zone_2_volume
+    assert _options(main)[OPT_MAIN_ZONE_VOLUME].value == 60
+
+    fakes[ZONE_2].power = "ON"
+    await main.set_option(OPT_MAIN_ZONE_POWER, False)
+    assert (tv.power, fakes[ZONE_2].power) == ("STANDBY", "ON")
+    options = _options(main)
+    assert options[OPT_MAIN_ZONE_POWER].value is False
+    # a zone that is off takes no volume
+    assert OPT_MAIN_ZONE_VOLUME not in options
+
+    await main.set_option(OPT_MAIN_ZONE_POWER, True)
+    assert tv.power == "ON"
+
+
+async def test_the_names_of_the_options_are_translated(scenario: Scenario) -> None:
+    """Every option says that its texts are the provider's: without it the server leaves them."""
+    main, _, _ = await _receiver_with_zones(scenario, ZONE_2)
+    await main.set_option(OPT_MUSIC_ZONE, ZONE_2)
+    texts = {
+        "player_options.main_zone_volume.name": "Lautstärke der Hauptzone",
+        "player_options.music_zone.options.zone2": "Zone zwei",
+    }
+
+    def resolver(key: str, owner: str | None = None, **_: Any) -> str | None:
+        return texts.get(key) if owner == "provider.denon_avr" else None
+
+    active = TRANSLATION_RESOLVER.set(resolver)
+    try:
+        sent = {option["key"]: option for option in (o.to_dict() for o in _options(main).values())}
+    finally:
+        TRANSLATION_RESOLVER.reset(active)
+    assert sent[OPT_MAIN_ZONE_VOLUME]["name"] == "Lautstärke der Hauptzone"
+    names = {choice["value"]: choice["name"] for choice in sent[OPT_MUSIC_ZONE]["options"]}
+    assert names[ZONE_2] == "Zone zwei"

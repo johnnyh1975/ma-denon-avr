@@ -57,6 +57,11 @@ alike:
     leaves the stream is not known; the 20 seconds are an estimate. With them, six starts of six
     worked there.
 - **Volume** and **mute** follow the chosen zone, not the main zone that AirPlay would set.
+- While the choice is not the main zone, that zone has no player that controls it. The options
+  **Main zone on** and **Main zone volume** (`_main_zone_options`) do, next to "Music plays in". The
+  volume has the scale of the player's own volume and shows only while the main zone is on. Switching
+  the main zone here is the user's own choice: off is sent whatever it plays, and the provider does
+  not undo it when the music ends.
 - Changing the choice while music plays moves the music: the new zone starts it, the old one
   stops it if it still plays the network. On receivers of 2011 the main zone stays on, as it plays along there.
 

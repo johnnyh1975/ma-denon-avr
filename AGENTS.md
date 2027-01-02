@@ -23,6 +23,7 @@ it up.
 | The server commit it is tested against | `MA_SERVER_REF`, and the same in `.github/workflows/ci.yml` |
 | Tools: into a server checkout, a test server | `scripts/` |
 | Release notes, one file per version | `release-notes/` |
+| The pictures of the docs | `docs/images/` |
 | How to report a vulnerability, what the provider talks to | `SECURITY.md`, `disclosure.yaml` |
 
 ## Before you open a pull request

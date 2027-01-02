@@ -168,6 +168,9 @@ OPT_DIMMER: Final = "dimmer"
 OPT_SLEEP: Final = "sleep"
 OPT_ECO_MODE: Final = "eco_mode"
 OPT_MUSIC_ZONE: Final = "music_zone"
+# the main zone's own controls, while the player's power and volume are those of another zone
+OPT_MAIN_ZONE_POWER: Final = "main_zone_power"
+OPT_MAIN_ZONE_VOLUME: Final = "main_zone_volume"
 # settings of the whole receiver, shown on the receiver's player (telnet reports them)
 OPT_SPEAKER_PRESET: Final = "speaker_preset"
 OPT_CINEMA_EQ: Final = "cinema_eq"
