@@ -65,6 +65,13 @@ sends the stream to the receiver's UPnP media renderer (`renderer.py`, found thr
 provider or an SSDP search). Tested on an AVR-X2600H: Zone 2 plays alone, the main zone stays on
 the TV.
 
+Receivers from before the AVR-X series switch the main zone on, to the network input, when the
+renderer starts. The provider puts it back a few seconds later. An AVR-1912
+(`RENDERER_NEEDS_MAIN_ZONE`) then drops the music, so there the main zone stays on and plays along.
+Other receivers are treated the same once their music has ended that way. A main zone that only
+plays along is not shown in the group of the zone, and off gives it back what it did before: off,
+or its input.
+
 The DLNA provider watches the same renderer for the receiver's player. While a zone streams, it
 sees that stream too; as long as DLNA is not what the receiver's player plays over, this changes
 nothing there (tested). If the receiver's player plays over DLNA, the rule below applies: the zone
