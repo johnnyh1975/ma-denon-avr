@@ -402,7 +402,7 @@ class DenonZonePlayer(PlayerProtocol):
         self._streaming = False
         # when the main zone was last put back after this zone's music switched it on
         self._put_back_at: float | None = None
-        # whether the main zone was off before the music, which AirPlay in another zone takes along
+        # whether the main zone was off before the music of another zone took it along
         self._main_zone_along = False
         # the input the main zone was on, such as the TV, before it was taken along
         self._main_zone_input: str | None = None
@@ -497,7 +497,8 @@ class DenonZonePlayer(PlayerProtocol):
         plays music from Music Assistant hears that music: Music Assistant shows it synced
         to the player of the zone with the music, and play, pause and next on it go to
         that player's queue. The receiver's player plays over AirPlay; a second zone plays
-        its own music over the renderer, and then the main zone can hear it too. The zones
+        its own music over the renderer, and then the main zone can hear it too, unless the
+        receiver took it along by itself: it leaves with the music again. The zones
         chosen in "Music plays in" are part of the receiver's player itself and are not
         listed.
         """
@@ -510,6 +511,7 @@ class DenonZonePlayer(PlayerProtocol):
             for zone, protocol in self.receiver.protocols.items()
             if zone not in own_zones
             and protocol.hears_network()
+            and not protocol._taken_along()
             and zone not in self._released
             and (has_music or zone in self._grouped)
         ]
@@ -767,6 +769,8 @@ class DenonZonePlayer(PlayerProtocol):
                     await self._let_receiver_start_up()
             if self._airplay_needs_main_zone(self._music_zones()):
                 await self._remember_main_zone()
+            elif not announcing:
+                self._forget_main_zone()
         self._playback_pending = True
         try:
             yield
@@ -789,13 +793,10 @@ class DenonZonePlayer(PlayerProtocol):
                 "power on" if powered else "power off",
                 self.avr.async_power_on() if powered else self.avr.async_power_off(),
             )
+            main = self.receiver.protocols.get(ZONE_MAIN)
+            if not powered and main is not None and not self._other_zone_has_music():
+                await main._give_main_zone_back()
             return
-        along, source = self._main_zone_along, self._main_zone_input
-        if not powered and (along or source):
-            await self._read_polled_zones()
-            # the user may have switched the main zone since the last poll
-            source = self._main_zone_input
-            self._main_zone_along, self._main_zone_input = False, None
         for zone in self._music_zones():
             if powered:
                 await self._music_on(zone, select_input=self._playback_pending)
@@ -803,10 +804,8 @@ class DenonZonePlayer(PlayerProtocol):
                 await self._music_off(zone)
         if powered and self._playback_pending:
             await self._let_receiver_start_up()
-        if not powered and along:
-            await self._music_off(ZONE_MAIN)
-        elif not powered and source:
-            await self._main_zone_back_to(source)
+        if not powered:
+            await self._give_main_zone_back()
 
     async def volume_set(self, volume_level: int) -> None:
         """
@@ -865,7 +864,7 @@ class DenonZonePlayer(PlayerProtocol):
             case "main_zone_power":
                 # the user's own choice: off gives the zone nothing back after this
                 self._keep_main_zone()
-                self._main_zone_along, self._main_zone_input = False, None
+                self._forget_main_zone()
                 command = avr.async_power_on() if option_value else avr.async_power_off()
             case "main_zone_volume":
                 await self._set_zone_volume(ZONE_MAIN, int(cast("int", option_value)))
@@ -912,11 +911,7 @@ class DenonZonePlayer(PlayerProtocol):
                 # Music Assistant starts a stream again that the receiver dropped
                 self._music_ended()
             self._put_back_at = None
-            await self._stop_receiver_music()
-            for zone, protocol in list(self.receiver.protocols.items()):
-                if zone not in (ZONE_MAIN, self.zone):
-                    await protocol.give_up_stream()
-            await self._others_off_network()
+            await self._take_stream()
         # what the main zone does without this music: off, on an input, or on the network
         main_was_on = main_was_on and main.power == "ON"
         main_input = main.input_func
@@ -952,7 +947,11 @@ class DenonZonePlayer(PlayerProtocol):
         self._attr_elapsed_time = 0
         self._attr_elapsed_time_last_updated = time.time()
         self.update_state()
-        if self.receiver.before_avr_x and not main_heard and not self.receiver.needs_main_zone:
+        if (
+            self.receiver.before_avr_x
+            and not main_heard
+            and not self.receiver.renderer_needs_main_zone
+        ):
             self._look_after_main_zone(main_was_on, main_input)
 
     async def play(self) -> None:
@@ -1040,6 +1039,7 @@ class DenonZonePlayer(PlayerProtocol):
     async def join_network(self) -> None:
         """Switch this zone on and to its network input, to hear the music of another zone."""
         self._keep_main_zone()
+        self._forget_main_zone()
         if self.avr.power != "ON":
             await self._command("power on", self.avr.async_power_on())
         if not _plays_network(self.avr, self.receiver.zones[ZONE_MAIN]):
@@ -2056,6 +2056,21 @@ class DenonZonePlayer(PlayerProtocol):
         except MusicAssistantError as err:
             self.logger.warning("The music in %s did not go on: %s", zone, err)
 
+    async def _take_stream(self) -> None:
+        """Take the receiver's one network stream from the other zones, for this zone's music."""
+        await self._stop_receiver_music()
+        for zone, protocol in list(self.receiver.protocols.items()):
+            if zone not in (ZONE_MAIN, self.zone):
+                await protocol.give_up_stream()
+        await self._others_off_network()
+        main = self.receiver.protocols.get(ZONE_MAIN)
+        if (
+            main is not None
+            and self.receiver.renderer_needs_main_zone
+            and ZONE_MAIN not in self._grouped
+        ):
+            await main._remember_main_zone()
+
     async def _stop_receiver_music(self) -> None:
         """Stop the music of the receiver's player: this zone takes the network stream."""
         main = self.receiver.protocols.get(ZONE_MAIN)
@@ -2109,7 +2124,7 @@ class DenonZonePlayer(PlayerProtocol):
         if not self._switches_zones():
             return
         for zone, protocol in list(self.receiver.protocols.items()):
-            if zone != self.zone and zone not in self._grouped:
+            if zone != self.zone and zone not in self._grouped and not protocol._taken_along():
                 try:
                     await protocol.leave_music()
                 except PlayerCommandFailed as err:
@@ -2188,7 +2203,7 @@ class DenonZonePlayer(PlayerProtocol):
 
     async def _remember_main_zone(self) -> None:
         """
-        Keep what the main zone does before AirPlay in another zone takes it along.
+        Keep what the main zone does before the music of another zone takes it along.
 
         A main zone on the network keeps what was noted before: the music took it there.
         """
@@ -2199,14 +2214,30 @@ class DenonZonePlayer(PlayerProtocol):
         elif not _plays_network(main):
             self._main_zone_along, self._main_zone_input = False, main.input_func
 
-    async def _main_zone_back_to(self, source: str) -> None:
-        """
-        Switch the main zone back to its input, unless it plays another one by now.
+    def _forget_main_zone(self) -> None:
+        """Leave the main zone as it is from now on: the user wants the music there."""
+        self._main_zone_along, self._main_zone_input = False, None
 
-        :param source: The input it was on before the music.
+    def _taken_along(self) -> bool:
+        """Return whether this is the main zone, and only plays because another zone does."""
+        return self._main_zone_along or self._main_zone_input is not None
+
+    async def _give_main_zone_back(self) -> None:
         """
+        Switch the main zone off, or to its input, as it was before the music of another zone.
+
+        Only while it still plays the network: whoever switched it meanwhile wins.
+        """
+        if not self._taken_along():
+            return
+        await self._read_polled_zones()
+        # read after the update: it forgets the input if the user has switched the main zone
+        along, source = self._main_zone_along, self._main_zone_input
+        self._forget_main_zone()
         main = self.receiver.zones[ZONE_MAIN]
-        if _plays_network(main) and source in (main.input_func_list or []):
+        if along:
+            await self._music_off(ZONE_MAIN)
+        elif source and _plays_network(main) and source in (main.input_func_list or []):
             await self._command(f"select {source} in Main", main.async_set_input_func(source))
 
     async def _read_polled_zones(self) -> None:
@@ -2245,7 +2276,7 @@ class DenonZonePlayer(PlayerProtocol):
         self.mass.config.set_protocol_value(self.protocol_id, CONF_MUSIC_ZONE, choice)
         after = self._music_zones(choice)
         if ZONE_MAIN in after:
-            self._main_zone_along, self._main_zone_input = False, None
+            self._forget_main_zone()
         if playing:
             for zone in after:
                 if zone not in before:

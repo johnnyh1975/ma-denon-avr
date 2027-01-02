@@ -25,6 +25,7 @@ from .constants import (
     AIRPLAY_AFTER_START_UP,
     AIRPLAY_NEEDS_MAIN_ZONE,
     EXTRA_ZONES,
+    RENDERER_NEEDS_MAIN_ZONE,
     SETTINGS_POLL_EVERY,
     WAKING_TIME,
     ZONE_2,
@@ -157,6 +158,13 @@ class DenonReceiver:
     def airplay_needs_main_zone(self) -> bool:
         """Return whether the main zone plays along with AirPlay in another zone."""
         return self.before_avr_x and self._model_number in AIRPLAY_NEEDS_MAIN_ZONE
+
+    @property
+    def renderer_needs_main_zone(self) -> bool:
+        """Return whether the main zone plays along with a second zone's own music."""
+        return self.needs_main_zone or (
+            self.before_avr_x and self._model_number in RENDERER_NEEDS_MAIN_ZONE
+        )
 
     @property
     def airplay_after_start_up(self) -> bool:

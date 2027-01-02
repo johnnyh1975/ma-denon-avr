@@ -141,6 +141,8 @@ zone):
   says. An AVR-1912 switches its main zone on for it: mute the main zone to hear Zone 2 alone.
   If the main zone plays the TV, it changes to the network input and the TV sound stops. Off in
   Music Assistant gives the main zone its input back.
+- On an AVR-1912, play music in Zone 2 on the receiver's player, with **Music plays in** set to
+  Zone 2. Zone 2's own player uses the receiver's media renderer, which often does not answer there.
 - An AVR-1912 can hang when AirPlay starts while it still starts up: it then refuses every AirPlay
   sender until it is cut from the mains for a few minutes. From standby, music starts about 20
   seconds later there, to avoid this.
